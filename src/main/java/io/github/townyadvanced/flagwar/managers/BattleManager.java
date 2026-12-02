@@ -19,7 +19,9 @@ import town.sheepy.townyAI.TownyAI;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.logging.Level;
 
@@ -40,8 +42,9 @@ public final class BattleManager {
     /** Holds a {@link HashMap} of every {@link Battle} and its associated contested town's name. */
     private static final Map<String, Battle> ACTIVE_BATTLES = new HashMap<>();
 
-    /** Completes after all persisted battles have been restored on the server thread. */
+    /** Completes after persisted battles have been processed on the server thread. */
     private final CompletableFuture<Void> battlesResumed = new CompletableFuture<>();
+    private final Set<String> townsDeletedDuringStartup = new HashSet<>();
 
     public BattleManager(JavaPlugin plugin, BattleDatabase db, WaypointManager waypointManager) {
         DATABASE = db;
@@ -59,29 +62,48 @@ public final class BattleManager {
 
         DATABASE.getBattles().thenAcceptAsync(battleRecords -> {
             for (BattleRecord r : battleRecords) {
-                // END is a terminal marker, not a timed stage. Clean up records left behind by an
-                // interrupted/asynchronous deletion instead of restoring them as active battles.
-                if (r.stage() == BattleStage.END) {
-                    DATABASE.deleteBattle(r.contestedTown());
-                    continue;
+                try {
+                    resumeBattle(r);
+                } catch (RuntimeException ex) {
+                    PLUGIN.getLogger().log(Level.SEVERE,
+                        "Could not resume battle for " + r.contestedTown() + " (" + r.stage() + ")", ex);
                 }
-
-                if (Bukkit.getWorld(r.worldID()) == null) continue;
-
-                Battle battle = new Battle(r, this);
-                ACTIVE_BATTLES.put(r.contestedTown(), battle);
-                saveBattle(battle);
-                PLUGIN.getLogger().info("Battle " + r.contestedTown() + " has been resumed");
-
-                Bukkit.getPluginManager().callEvent(new BattleResumeEvent(battle));
-                if (battle.getCurrentStage() == BattleStage.DORMANT) battle.retryRestoration();
             }
+            townsDeletedDuringStartup.clear();
             battlesResumed.complete(null);
         }, runnable -> SCHEDULER.runTask(PLUGIN, runnable)).exceptionally(ex -> {
             battlesResumed.completeExceptionally(ex);
-            ex.printStackTrace();
+            PLUGIN.getLogger().log(Level.SEVERE, "Could not load saved battles", ex);
             return null;
         });
+    }
+
+    private void resumeBattle(BattleRecord record) {
+        String townName = record.contestedTown();
+        // Towny can delete a town after the database read but before this server-thread task runs.
+        if (townsDeletedDuringStartup.contains(townName)) return;
+        if (record.stage() == BattleStage.END) {
+            DATABASE.deleteBattle(townName);
+            return;
+        }
+        if (TownyAPI.getInstance().getTown(townName) == null) {
+            PLUGIN.getLogger().warning("Cannot resume battle for " + townName + " (" + record.stage()
+                + "): Towny could not find the town. The saved record was retained.");
+            return;
+        }
+        if (Bukkit.getWorld(record.worldID()) == null) {
+            PLUGIN.getLogger().warning("Cannot resume battle for " + townName + " (" + record.stage()
+                + "): world " + record.worldID() + " is unavailable. The saved record was retained.");
+            return;
+        }
+
+        Battle battle = new Battle(record, this);
+        ACTIVE_BATTLES.put(townName, battle);
+        saveBattle(battle);
+        PLUGIN.getLogger().info("Battle " + townName + " has been resumed");
+
+        Bukkit.getPluginManager().callEvent(new BattleResumeEvent(battle));
+        if (battle.getCurrentStage() == BattleStage.DORMANT) battle.retryRestoration();
     }
 
     /** Returns a future that completes after persisted battles are available through {@link #getActiveBattles()}. */
@@ -228,6 +250,20 @@ public final class BattleManager {
         keys.add(battle.getContestedTown().getName());
         removeBattle(battle);
         keys.forEach(DATABASE::deleteBattle);
+    }
+
+    /** Retires any battle record associated with a town that Towny has deleted. */
+    public void onTownDeleted(String townName) {
+        if (!battlesResumed.isDone()) townsDeletedDuringStartup.add(townName);
+        Battle battle = getBattle(townName);
+        if (battle == null) {
+            DATABASE.deleteBattle(townName);
+        } else if (battle.isInactive()) {
+            battle.deleteBossBar();
+            removeBattleAndDB(battle);
+        } else {
+            battle.prematurelyEndBattle();
+        }
     }
 
     /**

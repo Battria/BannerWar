@@ -444,10 +444,13 @@ public class Battle {
             observeSnapshot();
         }
         MANAGER.saveBattle(this).thenCompose(ignored -> snapshotReady)
-            .thenComposeAsync(ignored -> WorldEditService.pasteTownToWorld(CONTESTED_TOWN, getInitialTownBlocksAsWorldCoords(), snapshotId),
+            .thenComposeAsync(ignored -> BattleManager.getBattle(CONTESTED_TOWN.getName()) == this
+                    ? WorldEditService.pasteTownToWorld(CONTESTED_TOWN, getInitialTownBlocksAsWorldCoords(), snapshotId)
+                    : CompletableFuture.completedFuture(false),
                 task -> Bukkit.getScheduler().runTask(FlagWar.getInstance(), task))
             .whenComplete((restoredNow, error) -> onServerThread(() -> {
                 restorationRunning = false;
+                if (BattleManager.getBattle(CONTESTED_TOWN.getName()) != this) return;
                 if (error != null) {
                     FlagWar.getInstance().getLogger().log(Level.SEVERE,
                         "Restoration failed for " + CONTESTED_TOWN.getName()
