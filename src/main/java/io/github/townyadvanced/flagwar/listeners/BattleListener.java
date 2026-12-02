@@ -204,10 +204,7 @@ public class BattleListener implements Listener {
 
     @EventHandler
     public void onTownDisband(DeleteTownEvent e) {
-        for (var b : BattleManager.getActiveBattles()) {
-            if (b.isInactive()) continue;
-            if (b.getContestedTown().getName().equals(e.getTownName())) b.prematurelyEndBattle();
-        }
+        BATTLE_MANAGER.onTownDeleted(e.getTownName());
     }
 
     @EventHandler
