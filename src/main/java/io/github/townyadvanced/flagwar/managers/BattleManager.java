@@ -9,11 +9,13 @@ import io.github.townyadvanced.flagwar.events.BattleResumeEvent;
 import io.github.townyadvanced.flagwar.events.BattleStartEvent;
 import io.github.townyadvanced.flagwar.objects.*;
 import io.github.townyadvanced.flagwar.util.BattleUtil;
+import io.github.townyadvanced.flagwar.util.Broadcasts;
 import org.bukkit.Bukkit;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitScheduler;
+import org.jetbrains.annotations.Nullable;
 import town.sheepy.townyAI.TownyAI;
 
 import java.util.ArrayList;
@@ -118,6 +120,20 @@ public final class BattleManager {
         return ACTIVE_BATTLES.values();
     }
 
+    /** Returns why a nation cannot initiate a battle, or null if it can. */
+    public @Nullable String getWarStartBlockReason(Nation attacker) {
+        if (!battlesResumed.isDone()) return "Saved battles are still loading. Try again shortly.";
+        if (battlesResumed.isCompletedExceptionally()) return "Saved battles are unavailable. You cannot start a battle right now.";
+        if (attacker == null) return null;
+
+        for (Battle battle : ACTIVE_BATTLES.values()) {
+            if (battle.isActive() && (attacker.equals(battle.getAttacker()) || attacker.equals(battle.getDefender()))) {
+                return "Your nation is already in a battle and cannot start another one.";
+            }
+        }
+        return null;
+    }
+
     /**
      * Refreshes the battles' states, waypoints, and saves them to the database.
      */
@@ -186,6 +202,13 @@ public final class BattleManager {
             : TownyAI.getTownyAIAPI().isCityStateAsync(townName);
         cityState.thenAcceptAsync(result -> {
             if (TownyAPI.getInstance().getTown(townName) != contestedTown || getBattle(townName) != null) return;
+            // Another battle may have started while the city-state lookup was pending.
+            String blocked = getWarStartBlockReason(attacker);
+            if (blocked != null) {
+                Player player = bannerPlacer.getPlayer();
+                if (player != null) Broadcasts.sendErrorMessage(player, blocked);
+                return;
+            }
             Town bannerPlacerTown = bannerPlacer.getTownOrNull();
             Battle battle = new Battle(attacker, defender, contestedTown, result, this, bannerPlacer);
             ACTIVE_BATTLES.put(townName, battle);

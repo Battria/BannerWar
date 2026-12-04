@@ -151,9 +151,14 @@ public class BattleListener implements Listener {
             return;
         }
 
+        String blocked = BATTLE_MANAGER.getWarStartBlockReason(attacker);
+        if (blocked != null) {
+            event.setCancelled(true);
+            Broadcasts.sendErrorMessage(event.getPlayer(), blocked);
+            return;
+        }
+
         event.setCancelled(false);
-
-
         BATTLE_MANAGER.startBattle(town, attacker, defender, r);
     }
 
