@@ -3,16 +3,20 @@ package io.github.townyadvanced.flagwar.managers;
 import com.palmergames.bukkit.towny.TownyAPI;
 import com.palmergames.bukkit.towny.TownySettings;
 import com.palmergames.bukkit.towny.event.DeleteTownEvent;
+import com.palmergames.bukkit.towny.object.Nation;
 import com.palmergames.bukkit.towny.object.Resident;
 import com.palmergames.bukkit.towny.object.Town;
 import com.palmergames.bukkit.towny.object.WorldCoord;
 import io.github.townyadvanced.flagwar.database.BattleDatabase;
 import io.github.townyadvanced.flagwar.events.BattleResumeEvent;
+import io.github.townyadvanced.flagwar.events.BattleStartEvent;
 import io.github.townyadvanced.flagwar.listeners.BattleListener;
+import io.github.townyadvanced.flagwar.objects.BannerPlacerRecord;
 import io.github.townyadvanced.flagwar.objects.Battle;
 import io.github.townyadvanced.flagwar.objects.BattleRecord;
 import io.github.townyadvanced.flagwar.objects.BattleStage;
 import org.bukkit.Bukkit;
+import org.bukkit.Server;
 import org.bukkit.World;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
@@ -23,6 +27,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
@@ -52,8 +57,10 @@ class BattleManagerTest {
         try (var settings = mockStatic(TownySettings.class)) {
             settings.when(TownySettings::getTownBlockSize).thenReturn(16);
             settings.when(TownySettings::getTownAccountPrefix).thenReturn("town-");
+            settings.when(TownySettings::getNationAccountPrefix).thenReturn("nation-");
             Class.forName(WorldCoord.class.getName());
             Class.forName(Town.class.getName());
+            Class.forName(Nation.class.getName());
         }
     }
 
@@ -139,6 +146,57 @@ class BattleManagerTest {
             manager.whenBattlesResumed().join();
             verify(database).deleteBattle("Fahd");
             assertTrue(battles.constructed().isEmpty());
+        }
+    }
+
+    @Test
+    void queuedStartsRecheckAttackingAndDefendingNations() {
+        Nation attacker = mock(Nation.class);
+        Nation defender = mock(Nation.class);
+        Nation outsideNation = mock(Nation.class);
+        Town otherTarget = mock(Town.class);
+        when(otherTarget.getName()).thenReturn("OtherTown");
+        when(towny.getTown("OtherTown")).thenReturn(otherTarget);
+        when(mayor.getTownOrNull()).thenReturn(town);
+        var tasks = new ArrayDeque<Runnable>();
+        when(scheduler.runTask(any(Plugin.class), any(Runnable.class))).thenAnswer(invocation -> {
+            tasks.add(invocation.getArgument(1));
+            return null;
+        });
+
+        try (var bukkit = mockStatic(Bukkit.class);
+             var api = mockStatic(TownyAPI.class);
+             var bannerPlacements = mockStatic(BannerPlacerRecord.class);
+             var battles = mockConstruction(Battle.class, (battle, context) -> {
+                 stubBattle(battle, BattleStage.PRE_FLAG);
+                 when(battle.getAttacker()).thenReturn((Nation) context.arguments().get(0));
+                 when(battle.getDefender()).thenReturn((Nation) context.arguments().get(1));
+                 when(battle.isActive()).thenReturn(true);
+             })) {
+            configureServer(bukkit, api);
+            bannerPlacements.when(() -> BannerPlacerRecord.of(town)).thenReturn(new BannerPlacerRecord(town, 1));
+            Server server = mock(Server.class);
+            when(server.getPluginManager()).thenReturn(pluginManager);
+            bukkit.when(Bukkit::getServer).thenReturn(server);
+            var manager = new BattleManager(plugin, database, null);
+            assertNotNull(manager.getWarStartBlockReason(attacker));
+            savedBattles.complete(List.of());
+            tasks.remove().run();
+
+            manager.startBattle(town, attacker, defender, mayor);
+            manager.startBattle(otherTarget, attacker, outsideNation, mayor);
+            manager.startBattle(otherTarget, defender, outsideNation, mayor);
+            while (!tasks.isEmpty()) tasks.remove().run();
+
+            assertEquals(1, battles.constructed().size());
+            verify(pluginManager).callEvent(isA(BattleStartEvent.class));
+            assertNotNull(manager.getWarStartBlockReason(attacker));
+            assertNotNull(manager.getWarStartBlockReason(defender));
+            assertNull(manager.getWarStartBlockReason(outsideNation));
+
+            when(battles.constructed().get(0).isActive()).thenReturn(false);
+            assertNull(manager.getWarStartBlockReason(attacker));
+            assertNull(manager.getWarStartBlockReason(defender));
         }
     }
 
