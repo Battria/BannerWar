@@ -22,6 +22,7 @@ import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.regions.CuboidRegion;
 import com.sk89q.worldedit.session.ClipboardHolder;
 import io.github.townyadvanced.flagwar.FlagWar;
+import io.github.townyadvanced.flagwar.battle_maps.TerrainRaster;
 import io.github.townyadvanced.flagwar.config.BannerWarConfig;
 import io.github.townyadvanced.flagwar.util.Broadcasts;
 import org.bukkit.Bukkit;
@@ -43,6 +44,8 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.ToIntFunction;
+import java.util.function.Predicate;
 import java.util.logging.Level;
 
 import static io.github.townyadvanced.flagwar.worldedit.SnapshotManifest.Batch;
@@ -109,6 +112,52 @@ public final class WorldEditService {
             });
         } catch (Exception e) {
             return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    /** Queues a read of the pre-battle schematics ahead of any later restoration on the same worker. */
+    public static CompletableFuture<TerrainRaster> sampleBattleTerrain(Town town, Collection<WorldCoord> claims,
+                                                                       UUID snapshotId, TerrainRaster raster,
+                                                                       ToIntFunction<String> mapColor, Predicate<String> water) {
+        try {
+            Context context = context(town, List.of(), claims, snapshotId, false);
+            return submit(() -> {
+                SnapshotManifest manifest = load(context, false);
+                manifest.requireCompleteFiles(context.directory());
+                for (Batch batch : manifest.batches) {
+                    ensureRunning();
+                    try (Clipboard clipboard = read(context.directory().resolve(batch.file()))) {
+                        validateDimensions(clipboard, batch);
+                        sampleBatch(manifest.footprint, batch, clipboard, raster, mapColor, water);
+                    }
+                }
+                raster.shadeByHeight();
+                return raster;
+            });
+        } catch (Exception e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    private static void sampleBatch(ClaimFootprint footprint, Batch batch, Clipboard clipboard, TerrainRaster raster,
+                                    ToIntFunction<String> mapColor, Predicate<String> water) {
+        Bounds bounds = batch.bounds();
+        BlockVector3 min = clipboard.getMinimumPoint().add(batch.offsetX(), batch.offsetY(), batch.offsetZ());
+        boolean allClaimed = footprint.containsArea(bounds);
+        for (int z = bounds.minZ(); z < bounds.maxZ(); z++) {
+            ensureRunning();
+            for (int x = bounds.minX(); x < bounds.maxX(); x++) {
+                if (!allClaimed && !footprint.containsBlock(x, z)) continue;
+                if (!raster.needsColumn(x, z, bounds.maxY() - 1)) continue;
+                for (int y = bounds.maxY() - 1; y >= bounds.minY(); y--) {
+                    var block = clipboard.getBlock(min.add(x - bounds.minX(), y - bounds.minY(), z - bounds.minZ()));
+                    String id = block.getBlockType().id();
+                    int color = mapColor.applyAsInt(id);
+                    if (color < 0) continue;
+                    if (raster.needsColumn(x, z, y)) raster.put(x, z, y, color, water.test(id));
+                    break;
+                }
+            }
         }
     }
 

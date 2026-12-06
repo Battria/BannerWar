@@ -7,6 +7,8 @@ import com.palmergames.bukkit.towny.object.Nation;
 import com.palmergames.bukkit.towny.object.Resident;
 import com.palmergames.bukkit.towny.object.Town;
 import com.palmergames.bukkit.towny.object.WorldCoord;
+import io.github.townyadvanced.flagwar.BannerWarAPI;
+import io.github.townyadvanced.flagwar.FlagWar;
 import io.github.townyadvanced.flagwar.database.BattleDatabase;
 import io.github.townyadvanced.flagwar.events.BattleResumeEvent;
 import io.github.townyadvanced.flagwar.events.BattleStartEvent;
@@ -15,6 +17,7 @@ import io.github.townyadvanced.flagwar.objects.BannerPlacerRecord;
 import io.github.townyadvanced.flagwar.objects.Battle;
 import io.github.townyadvanced.flagwar.objects.BattleRecord;
 import io.github.townyadvanced.flagwar.objects.BattleStage;
+import io.github.townyadvanced.flagwar.objects.CellUnderAttack;
 import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.World;
@@ -82,6 +85,37 @@ class BattleManagerTest {
     @AfterEach
     void clearActiveBattles() {
         BattleManager.getActiveBattles().clear();
+    }
+
+    @Test
+    void recordsWinningHomeFlagBeforeEndingTheBattle() {
+        try (var bukkit = mockStatic(Bukkit.class); var townyApi = mockStatic(TownyAPI.class)) {
+            configureServer(bukkit, townyApi);
+            var server = mock(Server.class);
+            bukkit.when(Bukkit::getServer).thenReturn(server);
+            when(server.getWorld("world")).thenReturn(world);
+            try (var api = mockStatic(BannerWarAPI.class); var flags = mockStatic(FlagWar.class)) {
+                flags.when(FlagWar::getInstance).thenReturn(plugin);
+                var cell = mock(CellUnderAttack.class);
+                when(cell.getWorldName()).thenReturn("world");
+                when(cell.getNameOfFlagOwner()).thenReturn("Atlas");
+                when(cell.getX()).thenReturn(4);
+                when(cell.getZ()).thenReturn(7);
+                var home = new WorldCoord("world", 4, 7);
+                var battle = mock(Battle.class);
+                when(battle.getHomeBlockCoords()).thenReturn(home);
+                when(battle.isFlagging()).thenReturn(true);
+                api.when(() -> BannerWarAPI.getBattleAt(home)).thenReturn(battle);
+                doAnswer(invocation -> {
+                    flags.verify(() -> FlagWar.recordFinalFlagSuccess(cell));
+                    return null;
+                }).when(battle).loseDefense();
+
+                var manager = new BattleManager(plugin, database, mock(WaypointManager.class));
+                assertTrue(manager.registerAttackWon(cell));
+                verify(battle).loseDefense();
+            }
+        }
     }
 
     @Test

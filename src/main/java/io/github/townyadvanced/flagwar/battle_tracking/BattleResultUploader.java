@@ -15,9 +15,12 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 /** Uploads completed battle packages to the configured Battria website without blocking the server thread. */
@@ -39,7 +42,7 @@ public final class BattleResultUploader {
             try {
                 String basePath = "/api/internal/battles/" + battlePackage.battleId();
                 send(baseUrl, basePath + "/summary", "PUT", battlePackage.summaryJson().getBytes(StandardCharsets.UTF_8), "application/json", key);
-                sendArchive(baseUrl, basePath + "/damage", battlePackage.archivePath(), key);
+                sendFile(baseUrl, basePath + "/damage", battlePackage.archivePath(), "application/gzip", key);
                 send(baseUrl, basePath + "/complete", "POST", new byte[0], "application/json", key);
             } catch (IOException | InterruptedException | GeneralSecurityException e) {
                 if (e instanceof InterruptedException) Thread.currentThread().interrupt();
@@ -48,6 +51,19 @@ public final class BattleResultUploader {
         }).whenComplete((ignored, ex) -> {
             if (ex != null) FlagWar.getInstance().getLogger().warning(ex.getMessage());
         });
+    }
+
+    /** Publishes completed map files. A disabled or unconfigured site leaves the local pair pending. */
+    public boolean uploadMaps(long battleId, Path directory) throws IOException, InterruptedException, GeneralSecurityException {
+        if (!FlagWarConfig.isBattleResultUploadEnabled()) return false;
+        String baseUrl = FlagWarConfig.getBattleResultWebsiteUrl().replaceAll("/+$", "");
+        String key = FlagWarConfig.getBattleResultHmacKey();
+        if (baseUrl.isEmpty() || key.isEmpty()) return false;
+        for (String variant : List.of("plain", "branded")) {
+            Path file = directory.resolve(variant + ".gif");
+            sendFile(baseUrl, "/api/internal/battles/" + battleId + "/map/" + variant, file, "image/gif", key);
+        }
+        return true;
     }
 
     /**
@@ -81,18 +97,18 @@ public final class BattleResultUploader {
             throw new IOException(method + " " + path + " returned HTTP " + response.statusCode());
     }
 
-    private static void sendArchive(String baseUrl, String path, java.nio.file.Path archive, String key)
+    private static void sendFile(String baseUrl, String path, Path file, String contentType, String key)
         throws IOException, InterruptedException, GeneralSecurityException {
         long timestamp = System.currentTimeMillis();
-        String hash = sha256(archive);
+        String hash = sha256(file);
         String signature = sign(timestamp + "\nPUT\n" + path + "\n" + hash, key);
-        HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
-            .header("Content-Type", "application/gzip")
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(baseUrl + path))
+            .header("Content-Type", contentType)
             .header("X-Battria-Timestamp", Long.toString(timestamp))
             .header("X-Battria-Signature", signature)
-            .PUT(HttpRequest.BodyPublishers.ofFile(archive))
-            .build();
-        HttpResponse<Void> response = HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.discarding());
+            .PUT(HttpRequest.BodyPublishers.ofFile(file));
+        if (contentType.equals("image/gif")) request.timeout(Duration.ofMinutes(2));
+        HttpResponse<Void> response = HTTP_CLIENT.send(request.build(), HttpResponse.BodyHandlers.discarding());
         if (response.statusCode() / 100 != 2)
             throw new IOException("PUT " + path + " returned HTTP " + response.statusCode());
     }
@@ -103,7 +119,7 @@ public final class BattleResultUploader {
         return HexFormat.of().formatHex(mac.doFinal(payload.getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static String sha256(java.nio.file.Path file) throws IOException, GeneralSecurityException {
+    private static String sha256(Path file) throws IOException, GeneralSecurityException {
         MessageDigest digest = MessageDigest.getInstance("SHA-256");
         try (InputStream input = new DigestInputStream(Files.newInputStream(file), digest)) {
             input.transferTo(java.io.OutputStream.nullOutputStream());

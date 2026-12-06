@@ -3,8 +3,10 @@ package io.github.townyadvanced.flagwar.battle_tracking;
 import com.palmergames.bukkit.towny.object.Town;
 import io.github.townyadvanced.flagwar.BannerWarAPI;
 import io.github.townyadvanced.flagwar.FlagWar;
+import io.github.townyadvanced.flagwar.battle_maps.BattleMapService;
 import io.github.townyadvanced.flagwar.battle_tracking.model.enums.BattleStatus;
 import io.github.townyadvanced.flagwar.battle_tracking.model.results.BattleSnapshot;
+import io.github.townyadvanced.flagwar.battle_tracking.util.IdentityNameResolver;
 import io.github.townyadvanced.flagwar.database.TrackerDatabase;
 import io.github.townyadvanced.flagwar.managers.BattleManager;
 import io.github.townyadvanced.flagwar.objects.Battle;
@@ -13,19 +15,21 @@ import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.World;
-import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Vector;
+import town.sheepy.townyAI.TownyAI;
 
 import java.sql.SQLException;
-import java.util.concurrent.CompletableFuture;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /** A class that facilitates the initiating, retrieving, storing and completing of {@link TrackedBattle}s. */
 public final class TrackedBattleManager {
@@ -45,8 +49,8 @@ public final class TrackedBattleManager {
     /** Uploads completed battle packages without blocking the server thread. */
     private final BattleResultUploader RESULT_UPLOADER = new BattleResultUploader();
 
-    /** Holds the {@link Plugin} instance. */
-    private final Plugin PLUGIN = FlagWar.getInstance();
+    private final FlagWar PLUGIN;
+    private final BattleMapService MAPS;
 
     /** Returns the tracked battle whose battle region contains this location. This can be null. */
     public TrackedBattle getBattleAt(Location location) {
@@ -74,41 +78,81 @@ public final class TrackedBattleManager {
         TrackedBattle trackedBattle = new TrackedBattle(town, battle.getAttacker(), battle.getDefender());
         TRACKED_BATTLES.put(town.getName(), trackedBattle);
         indexBattle(trackedBattle);
+        MAPS.start(battle);
+    }
+
+    public void recordMapClaim(Battle battle, int x, int z, String player, boolean reclaim) {
+        MAPS.claim(battle, x, z, player, reclaim);
+    }
+
+    public void recordMapKill(TrackedBattle battle, Location death, String victim, String killer) {
+        MAPS.kill(battle.getTown().getName(), death, victim, killer);
     }
 
     /** Stops recording a battle, flushes its final state, and packages its immutable result. */
     public void finalizeBattle(Battle battle, BattleStatus status) {
         TrackedBattle trackedBattle = removeTrackedBattle(battle.getContestedTown().getName());
         if (trackedBattle == null) return;
+        var finishMap = MAPS.finish(battle.getContestedTown().getName());
 
         BattleSnapshot result = BattleSnapshot.parse(trackedBattle, status);
         Set<UUID> participantIds = new HashSet<>();
-        trackedBattle.getTrackedPlayers()
-            .forEach(player -> participantIds.add(player.getOfflinePlayer().getUniqueId()));
+        Map<String, UUID> trackedIds = new HashMap<>();
+        for (var tracked : trackedBattle.getTrackedPlayers()) {
+            var player = tracked.getOfflinePlayer();
+            participantIds.add(player.getUniqueId());
+            trackedIds.put(player.getName(), player.getUniqueId());
+        }
         BannerWarAPI.getAssociatedPlayers(battle)
             .forEach(player -> participantIds.add(player.getUniqueId()));
         var pendingDamageOccurrences = trackedBattle.drainPendingDamageOccurrences();
 
-        java.util.concurrent.CompletableFuture.runAsync(() -> {
+        boolean adminCoreEnabled = Bukkit.getPluginManager().isPluginEnabled("AdminCore");
+        registeredBots().thenAcceptAsync(botNames -> {
             try {
                 if (!DATABASE.insertDamageOccurrencesSync(pendingDamageOccurrences, result.townName())) return;
                 DATABASE.insertOrUpdatePlayersSync(result.playerResultMap().values(), result.townName());
-                var battlePackage = DATABASE.finalizeBattleSync(result);
+                var botAvatars = BattleBotAvatars.resolve(trackedIds, botNames, adminCoreEnabled);
+                var battlePackage = DATABASE.finalizeBattleSync(result, botAvatars);
                 if (battlePackage != null) {
                     String statsPageUrl = RESULT_UPLOADER.getStatsPageUrl(battlePackage.battleId());
+                    var published = RESULT_UPLOADER.upload(battlePackage);
+                    finishMap.accept(battlePackage, published);
                     if (statsPageUrl != null) {
-                        RESULT_UPLOADER.upload(battlePackage)
+                        published
                             .thenRun(() -> Bukkit.getScheduler().runTaskLater(PLUGIN,
                                 () -> notifyParticipants(participantIds, statsPageUrl), 100L))
                             .exceptionally(ex -> null);
-                    } else {
-                        RESULT_UPLOADER.upload(battlePackage);
                     }
                 }
             } catch (SQLException e) {
                 e.printStackTrace();
             }
         });
+    }
+
+    private CompletableFuture<Set<String>> registeredBots() {
+        if (!Bukkit.getPluginManager().isPluginEnabled("townyAI")) {
+            return CompletableFuture.completedFuture(Set.of());
+        }
+        try {
+            var api = TownyAI.getTownyAIAPI();
+            if (api == null) return CompletableFuture.completedFuture(Set.of());
+            return api.getAllBotsAsync().copy()
+                .orTimeout(2, TimeUnit.SECONDS)
+                .<Set<String>>thenApply(names -> {
+                    Set<String> registered = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+                    registered.addAll(names);
+                    return registered;
+                })
+                .exceptionally(error -> {
+                    PLUGIN.getLogger().warning("Could not retrieve TownyAI bots for battle avatars: " + error);
+                    return Set.of();
+                });
+        } catch (RuntimeException | LinkageError error) {
+            PLUGIN.getLogger().warning("Could not retrieve TownyAI bots for battle avatars: " + error);
+            return CompletableFuture.completedFuture(Set.of());
+        }
     }
 
     /** Notifies online, non-bot players who participated in the completed battle. */
@@ -134,8 +178,10 @@ public final class TrackedBattleManager {
         }));
     }
 
-    public TrackedBattleManager(TrackerDatabase database, BattleManager battleManager) {
+    public TrackedBattleManager(FlagWar plugin, TrackerDatabase database, BattleManager battleManager) {
+        this.PLUGIN = plugin;
         this.DATABASE = database;
+        this.MAPS = new BattleMapService(plugin, RESULT_UPLOADER, new IdentityNameResolver(null)::publicName);
         battleManager.whenBattlesResumed()
             .thenRun(() -> Bukkit.getScheduler().runTask(PLUGIN, this::start))
             .exceptionally(ex -> {
@@ -149,6 +195,7 @@ public final class TrackedBattleManager {
      * and retrieving battles from the database via {@link #populateBattles()}.
      */
     private void start() {
+        MAPS.retry();
         DATABASE.recoverPendingBattlePackages()
             .thenCompose(ignored -> populateBattles())
             .thenRunAsync(this::startHeartbeat, runnable -> Bukkit.getScheduler().runTask(PLUGIN, runnable));
@@ -189,6 +236,7 @@ public final class TrackedBattleManager {
 
         TRACKED_BATTLES.clear();
         BATTLES_BY_CHUNK.clear();
+        MAPS.stop();
     }
 
     /** Retrieves all battles from the {@link #DATABASE} to be resumed to support persistence beyond restarts and crashes. */
@@ -203,6 +251,14 @@ public final class TrackedBattleManager {
                 TrackedBattle trackedBattle = new TrackedBattle(tbr);
                 removeTrackedBattle(tbr.townName());
                 TRACKED_BATTLES.put(tbr.townName(), trackedBattle);
+                indexBattle(trackedBattle);
+            }
+            for (Battle battle : BattleManager.getActiveBattles()) {
+                if (!battle.isActive() || !MAPS.resume(battle)) continue;
+                Town town = battle.getContestedTown();
+                if (TRACKED_BATTLES.containsKey(town.getName())) continue;
+                TrackedBattle trackedBattle = new TrackedBattle(town, battle.getAttacker(), battle.getDefender());
+                TRACKED_BATTLES.put(town.getName(), trackedBattle);
                 indexBattle(trackedBattle);
             }
         }, runnable -> Bukkit.getScheduler().runTask(PLUGIN, runnable))

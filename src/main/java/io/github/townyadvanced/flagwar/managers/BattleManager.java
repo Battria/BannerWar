@@ -354,6 +354,10 @@ public final class BattleManager {
         WAYPOINT_MANAGER.deleteWaypoint(c.getNameOfFlagOwner());
 
         if (battle.getHomeBlockCoords().equals(wc)) {
+            if (battle.isFlagging()) {
+                FlagWar.recordFinalFlagSuccess(c);
+                FlagWar.recordBattleMapClaim(battle, wc, c.getNameOfFlagOwner(), false);
+            }
             battle.loseDefense(); // check if this code works, if not, bring it back.
             return true;
         }

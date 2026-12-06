@@ -58,6 +58,7 @@ import io.github.townyadvanced.flagwar.listeners.*;
 import io.github.townyadvanced.flagwar.managers.BattleClock;
 import io.github.townyadvanced.flagwar.managers.BattleManager;
 import io.github.townyadvanced.flagwar.managers.WaypointManager;
+import io.github.townyadvanced.flagwar.objects.Battle;
 import io.github.townyadvanced.flagwar.objects.Cell;
 import io.github.townyadvanced.flagwar.objects.CellUnderAttack;
 
@@ -306,7 +307,7 @@ public class FlagWar extends JavaPlugin {
         trackerDatabase = new TrackerDatabase(databaseManager);
         battleManager = new BattleManager(this, battleDatabase, waypointManager);
         battleClock = new BattleClock(this, battleManager);
-        trackedBattleManager = new TrackedBattleManager(trackerDatabase, battleManager);
+        trackedBattleManager = new TrackedBattleManager(this, trackerDatabase, battleManager);
     }
 
     /** Initialize Event Listeners. */
@@ -481,6 +482,18 @@ public class FlagWar extends JavaPlugin {
         PLUGIN_MANAGER.callEvent(cellWonEvent);
         cell.cancel();
         removeCellUnderAttack(cell);
+    }
+
+    /** Called after a flag changes territory, or immediately before a home-block win ends the battle. */
+    public static void recordBattleMapClaim(Battle battle, WorldCoord coord, String player, boolean reclaim) {
+        if (getInstance() instanceof FlagWar war && war.trackedBattleManager != null)
+            war.trackedBattleManager.recordMapClaim(battle, coord.getX(), coord.getZ(), player, reclaim);
+    }
+
+    /** Records the home-block flag before ending the battle snapshots its stats. */
+    public static void recordFinalFlagSuccess(CellUnderAttack cell) {
+        if (getInstance() instanceof FlagWar war && war.flagWarListener != null)
+            war.flagWarListener.recordFlagSuccess(cell);
     }
 
     static void attackDefended(final Player player, final CellUnderAttack cell) {

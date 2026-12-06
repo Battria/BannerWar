@@ -35,6 +35,7 @@ import com.palmergames.bukkit.towny.object.Town;
 import com.palmergames.bukkit.towny.object.TownBlock;
 import com.palmergames.bukkit.towny.object.economy.transaction.TransactionType;
 import com.palmergames.bukkit.towny.object.WorldCoord;
+import io.github.townyadvanced.flagwar.BannerWarAPI;
 import io.github.townyadvanced.flagwar.FlagWar;
 import io.github.townyadvanced.flagwar.FlagWarAPI;
 import io.github.townyadvanced.flagwar.battle_tracking.util.IdentityNameResolver;
@@ -160,6 +161,7 @@ public class FlagWarCustomListener implements Listener {
 
             var townBlock = worldCoord.getTownBlock();
             var defendingTown = townBlock.getTown();
+            var battle = BannerWarAPI.getBattleAt(worldCoord);
 
             FlagWar.townFlagged(defendingTown);
 
@@ -194,6 +196,19 @@ public class FlagWarCustomListener implements Listener {
 
             // Defender loses townblock
             transferOrUnclaimOrKeepTownblock(attackingTown, townBlock, defendingTown);
+            if (battle != null && battle.isFlagging() && !worldCoord.equals(battle.getHomeBlockCoords())) {
+                Town owner = worldCoord.getTownOrNull();
+                if (!defendingTown.equals(owner)) {
+                    Nation previousNation = defendingTown.getNationOrNull();
+                    boolean recaptured = attackingTown.equals(owner) && BannerWarAPI.isAssociatedWithDefender(attackingResident, battle)
+                        && previousNation != null && (previousNation.equals(battle.getAttacker()) || battle.getAttacker().hasAlly(previousNation));
+                    if (recaptured) {
+                        FlagWar.recordBattleMapClaim(battle, worldCoord, attackingResident.getName(), true);
+                    } else if (BannerWarAPI.isAssociatedWithAttacker(attackingResident, battle)) {
+                        FlagWar.recordBattleMapClaim(battle, worldCoord, attackingResident.getName(), false);
+                    }
+                }
+            }
 
             // Cleanup
             towny.updateCache(worldCoord);

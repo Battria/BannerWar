@@ -6,4 +6,5 @@
 
 *.jar               binary
 *.jpg               binary
+*.otf               binary
 *.png               binary

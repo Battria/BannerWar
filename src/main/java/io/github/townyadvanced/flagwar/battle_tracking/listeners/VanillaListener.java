@@ -40,8 +40,11 @@ public class VanillaListener implements Listener {
         EntityDamageEvent.DamageCause damageCause = deadPlayer.getLastDamageCause() != null ? deadPlayer.getLastDamageCause().getCause() : null;
 
         var battle = TRACKED_BATTLE_MANAGER.getBattleAt(loc);
-        if (battle != null)
+        if (battle != null) {
+            if (killer instanceof Player p && !p.getUniqueId().equals(deadPlayer.getUniqueId()))
+                TRACKED_BATTLE_MANAGER.recordMapKill(battle, loc, deadPlayer.getName(), p.getName());
             battle.addKillOccurrence(killer, deadPlayer, itemHeld, damageCause);
+        }
     }
 
     @EventHandler (priority = EventPriority.MONITOR, ignoreCancelled = false)

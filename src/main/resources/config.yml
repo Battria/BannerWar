@@ -210,6 +210,25 @@ battle_results:
         subdir: "battle"
         hmac_key: ""
 
+# Captures completed battle replays. Edit battle-maps/palette.yml for terrain block colors.
+battle_maps:
+    enabled: true
+    # Square image side in pixels, from 128 to 1024.
+    image_size: 360
+    # Rounded to GIF's nearest 10 ms increment.
+    frame_time_ms: 2000
+    server_ip: "battria.net"
+    colors:
+        background: "#201A20"
+        capture: "#FF5555"
+        reclaim: "#559BFF"
+        kill: "#FF5555"
+        text: "#E2E2E2"
+        highlight: "#CD2686"
+        shadow: "#1F0918"
+        server_ip_start: "#CD2686"
+        server_ip_end: "#9F2E72"
+
 # Define settings relating to battle features.
 battle:
 

@@ -1,6 +1,7 @@
 package io.github.townyadvanced.flagwar.battle_tracking.util;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonObject;
 import org.apache.logging.log4j.util.Strings;
 
 /**
@@ -21,6 +22,10 @@ public final class SerializationUtil
      */
     public static String toJson(Object o) {
         return o == null ? Strings.EMPTY : gson.toJson(o);
+    }
+
+    public static JsonObject toJsonObject(Object value) {
+        return gson.toJsonTree(value).getAsJsonObject();
     }
 
     /**

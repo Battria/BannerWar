@@ -237,6 +237,9 @@
                 <version>3.5.0</version>
                 <configuration>
                     <propertiesEncoding>UTF-8</propertiesEncoding>
+                    <nonFilteredFileExtensions>
+                        <nonFilteredFileExtension>otf</nonFilteredFileExtension>
+                    </nonFilteredFileExtensions>
                 </configuration>
             </plugin>
             <plugin>
@@ -311,6 +314,11 @@
                 <groupId>org.ec4j.maven</groupId>
                 <artifactId>editorconfig-maven-plugin</artifactId>
                 <version>0.2.0</version>
+                <configuration>
+                    <excludes>
+                        <exclude>src/main/resources/battle-maps/*.otf</exclude>
+                    </excludes>
+                </configuration>
                 <executions>
                     <execution>
                         <id>check</id>

@@ -1,6 +1,8 @@
 package io.github.townyadvanced.flagwar.database;
 
+import com.google.gson.JsonArray;
 import io.github.townyadvanced.flagwar.FlagWar;
+import io.github.townyadvanced.flagwar.battle_maps.BattleDescriptor;
 import io.github.townyadvanced.flagwar.battle_tracking.model.enums.Affiliation;
 import io.github.townyadvanced.flagwar.battle_tracking.model.enums.BattleStatus;
 import io.github.townyadvanced.flagwar.battle_tracking.model.occurrences.DamageOccurrence;
@@ -166,12 +168,12 @@ public class TrackerDatabase {
     /**
      * Packages a completed battle into a durable result row and a compressed, line-delimited damage archive.
      * Active tracker rows are removed only after the archive and result row are complete.
-     * @return {@code true} when the result package was completed
+     * @return the completed package, or {@code null} if packaging failed
      */
-    public BattleResultPackage finalizeBattleSync(BattleSnapshot result) {
+    public BattleResultPackage finalizeBattleSync(BattleSnapshot result, Map<String, Optional<String>> botAvatars) {
         long battleId;
         try {
-            String summaryJson = serializeResultSummary(result);
+            String summaryJson = serializeResultSummary(result, botAvatars);
             battleId = createPackagingResult(result, summaryJson);
             Path archivePath = writeDamageArchive(battleId, result.townName());
             markResultComplete(battleId, archivePath);
@@ -349,7 +351,7 @@ public class TrackerDatabase {
     }
 
     /** Serializes only web-facing result data, avoiding implementation-only snapshot fields. */
-    private String serializeResultSummary(BattleSnapshot result) {
+    private String serializeResultSummary(BattleSnapshot result, Map<String, Optional<String>> botAvatars) {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("formatVersion", 1);
         summary.put("town", result.townName());
@@ -359,9 +361,21 @@ public class TrackerDatabase {
         summary.put("status", result.status().name());
         summary.put("startedAt", result.unixStartTime());
         summary.put("endedAt", System.currentTimeMillis());
-        summary.put("players", result.playerResultMap().values().stream()
-            .map(this::withPublicNames)
-            .toList());
+        List<PlayerSnapshot> publicPlayers = new ArrayList<>();
+        var playersJson = new JsonArray();
+        for (var player : result.playerResultMap().values()) {
+            var publicPlayer = withPublicNames(player);
+            publicPlayers.add(publicPlayer);
+            var playerJson = SerializationUtil.toJsonObject(publicPlayer);
+            var avatar = botAvatars.get(player.playerName());
+            if (avatar != null) {
+                playerJson.addProperty("isBot", true);
+                avatar.ifPresent(png -> playerJson.addProperty("avatarPng", png));
+            }
+            playersJson.add(playerJson);
+        }
+        summary.put("players", playersJson);
+        summary.put("descriptor", BattleDescriptor.describe(publicPlayers));
         return SerializationUtil.toJson(summary);
     }
 

@@ -174,6 +174,9 @@ BannerWar keeps the original FlagWar configuration and adds BannerWar-specific s
 * `universe.bracket_color`, `universe.name_color`, and `universe.prefix_name` configure broadcast
   formatting.
 * `battle.timing_multipliers` configures `pre_flag`, `flag`, `ruined`, and `dormant` durations.
+* `battle_maps` controls replay size, frame timing, server address, and marker and text colors. The editable
+  terrain palette is copied to `battle-maps/palette.yml` in the plugin data folder. Deploy the stats site
+  with GIF ingestion before enabling `battle_results.website.enabled`. Pending GIF pairs retry on startup.
 * `flag_lives` configures extra lives, payment item, exponential pricing, lifetime increases, payment
   cutoffs, and invincibility behavior.
 * `clock.cycle_speed` configures how often BannerWar updates battles, database records, boss bars, and
