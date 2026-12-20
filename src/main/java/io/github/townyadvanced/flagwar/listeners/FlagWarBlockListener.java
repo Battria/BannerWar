@@ -20,6 +20,7 @@ package io.github.townyadvanced.flagwar.listeners;
 import com.palmergames.bukkit.towny.TownyAPI;
 import com.palmergames.bukkit.towny.event.actions.TownyActionEvent;
 import com.palmergames.bukkit.towny.object.*;
+import com.palmergames.bukkit.towny.utils.PlayerCacheUtil;
 import io.github.townyadvanced.flagwar.BannerWarAPI;
 import io.github.townyadvanced.flagwar.util.Broadcasts;
 import io.github.townyadvanced.flagwar.objects.Battle;
@@ -79,11 +80,7 @@ public class FlagWarBlockListener implements Listener {
 
             Town town = townBlock.getTownOrNull();
 
-            if (!townBlock.getWorld().isWarAllowed()
-                || (town == null || !town.isAllowedToWar())
-                || !FlagWarConfig.isAllowingAttacks()
-                ||  town.getNationOrNull() == null
-                || (r == null || r.getTownOrNull() == null || r.getTownOrNull().getNationOrNull() == null)
+            if (!canFlagInClaim(townBlock, town, r)
                 || !Tag.FENCES.isTagged(townyBuildEvent.getMaterial())) {
                 return;
             }
@@ -92,8 +89,7 @@ public class FlagWarBlockListener implements Listener {
             Nation defender = town.getNationOrNull();
 
             Battle battle = BannerWarAPI.getBattleAt(townBlock);
-            if (BannerWarAPI.isAssociatedWithNation(r, defender)
-                && (battle == null || !battle.getCapturedTownBlocks().contains(townBlock))) return;
+            if (!canFlagAgainstOwner(townBlock, r, defender, battle)) return;
 
             if (battle == null) {
                 Broadcasts.sendErrorMessage(player, "You cannot flag a town that is not in a battle!");
@@ -116,6 +112,38 @@ public class FlagWarBlockListener implements Listener {
                 tryCallCellAttack(townyBuildEvent, player, block, worldCoord);
             }
         }
+    }
+
+    static boolean canPreviewFlag(Player player, TownBlock townBlock, Town town, Resident resident) {
+        if (!canFlagInClaim(townBlock, town, resident)) return false;
+
+        Battle battle = BannerWarAPI.getBattleAt(townBlock);
+        Nation defender = town.getNationOrNull();
+        if (battle == null || !battle.isFlagging() || !canFlagAgainstOwner(townBlock, resident, defender, battle)
+            || PlayerCacheUtil.fetchTownBlockStatus(player, townBlock.getWorldCoord()) != TownBlockStatus.ENEMY) {
+            return false;
+        }
+
+        Town attackingTown = resident.getTownOrNull();
+        if (attackingTown.getTownBlocks().isEmpty()) return false;
+        try {
+            FlagWar.checkFlagClaimRestrictions(player, townBlock, town, attackingTown, defender, attackingTown.getNationOrNull());
+            return true;
+        } catch (TownyException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean canFlagInClaim(TownBlock townBlock, Town town, Resident resident) {
+        Town attackingTown = resident == null ? null : resident.getTownOrNull();
+        return town != null && townBlock.getWorld().isWarAllowed() && town.isAllowedToWar()
+            && FlagWarConfig.isAllowingAttacks() && town.getNationOrNull() != null
+            && attackingTown != null && attackingTown.getNationOrNull() != null;
+    }
+
+    private static boolean canFlagAgainstOwner(TownBlock townBlock, Resident resident, Nation defender, Battle battle) {
+        return !BannerWarAPI.isAssociatedWithNation(resident, defender)
+            || (battle != null && battle.getCapturedTownBlocks().contains(townBlock));
     }
 
     /**

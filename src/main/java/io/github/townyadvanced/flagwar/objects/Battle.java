@@ -6,11 +6,13 @@ import com.palmergames.bukkit.towny.TownyMessaging;
 import com.palmergames.bukkit.towny.object.*;
 import com.palmergames.bukkit.towny.utils.TownRuinUtil;
 import io.github.townyadvanced.flagwar.BannerWarAPI;
+import io.github.townyadvanced.flagwar.config.BannerWarConfig;
 import io.github.townyadvanced.flagwar.events.*;
 import io.github.townyadvanced.flagwar.worldedit.WorldEditService;
 import io.github.townyadvanced.flagwar.managers.BattleManager;
 import io.github.townyadvanced.flagwar.FlagWar;
 import io.github.townyadvanced.flagwar.util.BattleUtil;
+import io.github.townyadvanced.flagwar.util.CivicsUtil;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.boss.BarColor;
@@ -75,6 +77,7 @@ public class Battle {
     private final Resident BANNER_PLACER;
 
     private final UUID snapshotId;
+    private final boolean regenerationSkipped;
     private boolean legacySnapshot;
     private CompletableFuture<Void> snapshotReady;
     private boolean restorationRunning;
@@ -92,7 +95,7 @@ public class Battle {
      * @param stage the {@link BattleStage} of the battle
      * @param initialMayor the {@link Resident} who was mayor of the {@link #CONTESTED_TOWN} at the time of the attack
      */
-    private Battle(Nation attacker, Nation defender, Town contestedTown, Collection<WorldCoord> preWarBlocks, long stm, WorldCoord homeBlock, Location spawn, List<Location> outpostSpawns, boolean isCityState, BattleStage stage, Resident initialMayor, BattleManager mgr, Resident bannerPlacer, UUID snapshotId) {
+    private Battle(Nation attacker, Nation defender, Town contestedTown, Collection<WorldCoord> preWarBlocks, long stm, WorldCoord homeBlock, Location spawn, List<Location> outpostSpawns, boolean isCityState, BattleStage stage, Resident initialMayor, BattleManager mgr, Resident bannerPlacer, UUID snapshotId, boolean regenerationSkipped) {
         this.ATTACKER = attacker;
         this.DEFENDER = defender;
         this.CONTESTED_TOWN = contestedTown;
@@ -109,6 +112,8 @@ public class Battle {
         this.MANAGER = mgr;
         this.BANNER_PLACER = bannerPlacer;
         this.snapshotId = snapshotId == null ? UUID.randomUUID() : snapshotId;
+        this.regenerationSkipped = !isCityState && regenerationSkipped;
+        this.restorationComplete = this.regenerationSkipped && stage == BattleStage.DORMANT;
 
         createBossBar();
     }
@@ -138,10 +143,20 @@ public class Battle {
             contestedTown.getMayor(),
             mgr,
             bannerPlacer,
-            UUID.randomUUID()
+            UUID.randomUUID(),
+            !isCityState && reachesRegenerationThreshold(contestedTown, defender)
         );
-        snapshotReady = WorldEditService.copyTownToDisk(contestedTown, getInitialTownBlocks(), snapshotId);
-        observeSnapshot();
+        if (!regenerationSkipped) {
+            snapshotReady = WorldEditService.copyTownToDisk(contestedTown, getInitialTownBlocks(), snapshotId);
+            observeSnapshot();
+        }
+    }
+
+    private static boolean reachesRegenerationThreshold(Town town, Nation defender) {
+        double weariness = CivicsUtil.isFederation(defender)
+            ? CivicsUtil.getWearinessAsPercentage(town)
+            : CivicsUtil.getWearinessAsPercentage(defender);
+        return weariness >= BannerWarConfig.getNoRegenerationWearinessThreshold();
     }
 
     /**
@@ -163,11 +178,18 @@ public class Battle {
             TownyAPI.getInstance().getResident(br.initialMayorID()),
             mgr,
             br.bannerPlacer(),
-            br.snapshotId()
+            br.snapshotId(),
+            br.regenerationSkipped()
         );
-        legacySnapshot = br.snapshotId() == null;
-        snapshotReady = WorldEditService.prepareExistingSnapshot(CONTESTED_TOWN, getInitialTownBlocksAsWorldCoords(), snapshotId, legacySnapshot);
-        observeSnapshot();
+        if (!regenerationSkipped) {
+            legacySnapshot = br.snapshotId() == null;
+            snapshotReady = WorldEditService.prepareExistingSnapshot(CONTESTED_TOWN, getInitialTownBlocksAsWorldCoords(), snapshotId, legacySnapshot);
+            observeSnapshot();
+        }
+    }
+
+    public boolean isRegenerationSkipped() {
+        return regenerationSkipped;
     }
 
     /** A legacy ID is persisted only once its files have been imported successfully. */
@@ -206,6 +228,7 @@ public class Battle {
         if (stage == BattleStage.END) return null;
         if (stage == BattleStage.DORMANT && !restorationComplete)
             return restorationRunning ? "Town restoration is still running." : "Town restoration is incomplete; /pa will retry it.";
+        if (regenerationSkipped) return null;
         if (!snapshotReady.isDone()) return "The pre-war snapshot is still being prepared.";
         if (snapshotReady.isCompletedExceptionally()) return "The pre-war snapshot failed validation. See the server log; files were retained.";
         return null;
@@ -421,23 +444,25 @@ public class Battle {
         endWarProcedures();
         makeDormant();
         Bukkit.getPluginManager().callEvent(new BattleEndEvent(this, true));
+        notifyRegenerationSkipped();
     }
 
     /**
      * Deletes the {@link Battle#bossBar} and sets the {@link Battle#stage} to {@link BattleStage#DORMANT}.
-     * Also restores the town and fires a {@link TownRegenerationFinishEvent}.
+     * Starts restoration for battles that have a snapshot.
      * This effectively ends the battle and begins the battle cooldown.
      */
     private void makeDormant() {
         setStage(BattleStage.DORMANT);
         deleteBossBar();
 
-        retryRestoration();
+        if (regenerationSkipped) restorationComplete = true;
+        else retryRestoration();
     }
 
     /** Retains DORMANT on failure; a repeated /pa retries restoration instead of ending the battle. */
     public void retryRestoration() {
-        if (stage != BattleStage.DORMANT || restorationComplete || restorationRunning) return;
+        if (regenerationSkipped || stage != BattleStage.DORMANT || restorationComplete || restorationRunning) return;
         restorationRunning = true;
         if (snapshotReady.isCompletedExceptionally()) {
             snapshotReady = WorldEditService.prepareExistingSnapshot(CONTESTED_TOWN, getInitialTownBlocksAsWorldCoords(), snapshotId, legacySnapshot);
@@ -481,9 +506,17 @@ public class Battle {
 
     /** Puts the {@link #CONTESTED_TOWN} out of its ruined state and turns it {@link BattleStage#DORMANT}. */
     private void unRuin() {
-        makeDormant();
+        if (!regenerationSkipped) makeDormant();
         if (getContestedTown().isRuined())
             TownRuinUtil.reclaimTown(getInitialMayor(), getContestedTown());
+        if (regenerationSkipped) {
+            makeDormant();
+            notifyRegenerationSkipped();
+        }
+    }
+
+    private void notifyRegenerationSkipped() {
+        if (regenerationSkipped) Bukkit.getPluginManager().callEvent(new TownRegenerationSkippedEvent(this));
     }
 
     /** Procedures to be performed at the end of a war, regardless of the result,

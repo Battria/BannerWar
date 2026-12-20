@@ -173,7 +173,7 @@ public class BannerWarConfig {
 
     public static int getDefenseLostAttackerDecrease(boolean isAutocracy) {
         if (isAutocracy)
-            return getBattleDefenseWon("attacker.autocracy_decrease");
+            return getBattleDefenseLost("attacker.autocracy_decrease");
 
         else
             return 0; // no set config values for non-autocracy decrease
@@ -193,15 +193,19 @@ public class BannerWarConfig {
         return getFromWeariness("town_leave_threshold");
     }
 
+    public static int getNoRegenerationWearinessThreshold() {
+        return PLUGIN.getConfig().getInt("civics.war_weariness.no_regeneration_threshold", 500);
+    }
+
     public static int getNewDayWearinessDecrease() {
         return getFromWeariness("new_day.guaranteed_decrease");
     }
 
-    public static int getNewDayExpiredDecrease() {
-        return getFromWeariness("new_day.expired_banner_placer_decrease");
+    public static int getInactiveWearinessDecrease() {
+        return PLUGIN.getConfig().getInt("civics.war_weariness.new_day.inactive_decrease", 8);
     }
 
-    public static int getDaysUntilBannerPlacerExpired() {
+    public static int getWearinessInactivityDays() {
         return getFromWeariness("new_day.days_until_expired");
     }
 

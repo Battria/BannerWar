@@ -33,6 +33,8 @@ public class TrackedPlayer {
     /** Holds the player that this object represents. */
     private final OfflinePlayer PLAYER;
 
+    private String profileSkinOnQuit;
+
     /** Holds the affiliation of this player in a battle. */
     private Affiliation AFFILIATION;
 
@@ -106,6 +108,17 @@ public class TrackedPlayer {
             snapshot.potsUsed(),
             snapshot.gapsUsed()
         );
+    }
+
+    void rememberProfileSkin(String hash) {
+        profileSkinOnQuit = hash;
+    }
+
+    Optional<String> profileSkinHash() {
+        var online = Bukkit.getPlayer(PLAYER.getUniqueId());
+        if (online != null) return BattleAvatars.profileSkinHash(online);
+        if (profileSkinOnQuit != null) return Optional.of(profileSkinOnQuit);
+        return BattleAvatars.profileSkinHash(PLAYER);
     }
 
     /** Adds the specified {@link KillOccurrence} to the player's {@link #KILLS} collection. */

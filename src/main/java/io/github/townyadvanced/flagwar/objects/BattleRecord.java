@@ -26,6 +26,7 @@ import java.util.UUID;
  * @param initialMayorID the {@link UUID} of the resident who was mayor before the battle began
  * @param spawn the town spawn that existed before the battle began
  * @param outpostSpawns the town outpost spawns that existed before the battle began
+ * @param regenerationSkipped whether the battle intentionally has no restoration snapshot
  */
 public record BattleRecord (
     String contestedTown,
@@ -42,9 +43,18 @@ public record BattleRecord (
     Location spawn,
     List<Location> outpostSpawns,
     Resident bannerPlacer,
-    UUID snapshotId
+    UUID snapshotId,
+    boolean regenerationSkipped
 )
 {
+    public BattleRecord(String contestedTown, String attacker, String defender, int homeX, int homeZ,
+                        long stageStartTime, boolean isCityState, BattleStage stage, UUID worldID,
+                        Collection<WorldCoord> townBlocksCoords, UUID initialMayorID, Location spawn,
+                        List<Location> outpostSpawns, Resident bannerPlacer, UUID snapshotId) {
+        this(contestedTown, attacker, defender, homeX, homeZ, stageStartTime, isCityState, stage, worldID,
+            townBlocksCoords, initialMayorID, spawn, outpostSpawns, bannerPlacer, snapshotId, false);
+    }
+
     public static BattleRecord of(Battle b) {
         try {
             return new BattleRecord(
@@ -62,7 +72,8 @@ public record BattleRecord (
                 b.getInitialSpawn(),
                 b.getInitialOutpostSpawns(),
                 b.getBannerPlacer(),
-                b.getSnapshotIdForStorage()
+                b.getSnapshotIdForStorage(),
+                b.isRegenerationSkipped()
             );
         } catch (Exception e)  {
             FlagWar.getInstance().getLogger().severe("Error while creating BattleRecord: " + e.getMessage()

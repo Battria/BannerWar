@@ -54,6 +54,8 @@ BannerWar replaces one-off flag skirmishes with persistent battles against a con
 * **Dormant cooldowns:** recently attacked towns cannot be attacked again until the dormant stage ends.
 * **Admin controls:** `/StageAdvance` (aliases `/PhaseAdvance`, `/pa`, `/sa`) advances a battle stage,
   and `/BannerWarReload` (aliases `/bwreload`, `/bwr`) reloads BannerWar's configuration.
+  Use `/bannerwar retryupload <battleId>` to resend a completed battle's saved result and available replay maps.
+  The retry requires `bannerwar.admin.retryupload`, which defaults to operators.
 * **Boss bars:** active battles show stage and time information to involved players.
 * **Premature ending:** disbanded towns/nations cause active related battles to end cleanly.
 
@@ -82,6 +84,10 @@ layout.
   chunks where possible, with one worker shared across all battles.
 * When a battle ends or a ruined town recovers, the town's blocks are pasted back with configurable
   material blacklists.
+* At battle start, `civics.war_weariness.no_regeneration_threshold` (default `500`) disables the backup
+  and block regeneration for eligible defenders at or above the threshold. Federation towns use their
+  own weariness, other towns use their nation's, and city-states are exempt. A ruined town can still
+  be reclaimed with its wartime damage.
 * Restoration pastes air to remove wartime additions, skips blacklisted source materials, removes dropped items in the restored
   region, and attempts to move suffocating players out safely.
 * Pre-war Towny metadata is restored and verified, including homeblock, spawn, and outpost spawns.
@@ -98,8 +104,10 @@ BannerWar adds war systems that interact with TownyCivics government and CivTech
 * **Autocracy-aware outcomes:** configured weariness changes can differ for autocracies.
 * **Leaving/kicking restrictions:** residents cannot leave or be kicked when town/nation war weariness
   exceeds the configured threshold.
-* **Daily recovery:** Towny new-day events reduce weariness over time and can apply additional recovery
-  to towns whose last banner placement has aged out.
+* **Daily recovery:** each town or nation with weariness loses 4 percentage points per Towny day by default,
+  rising to 8 total after seven Towny days without starting an offensive battle. A nation's timer uses its
+  current member towns' latest offensive start. With no recorded offense, the timer starts when the town or
+  nation first has positive weariness.
 * **Infernal War Flags:** at a configured life threshold, eligible flags can gain extra lifetime and use
   a configured infernal material.
 * **Attrition Doctrine:** eligible attackers can start flags with additional lifetime.
@@ -157,7 +165,7 @@ BannerWar is built as a Bukkit/Paper plugin for modern Towny servers.
 | Paper/Bukkit API | Required | Project API version is 1.19; Paper API dependency is `1.19.4-R0.1-SNAPSHOT`. |
 | Towny | Required | Current dependency target is Towny `0.102.0.0`. |
 | townyAI | Required | Used for city-state and bot-aware battle behavior. |
-| TownyCivics | Provided dependency | Enables CivTech and war-weariness systems. |
+| TownyCivics | Required | Use the `1.1.7` Maven artifact with town and nation increment/decrement methods on `UpkeepAPI`. |
 | FastAsyncWorldEdit | Required for battle snapshots | Used for batched town snapshots and restoration. |
 | DecentHolograms | Optional | Used for configurable war-flag holograms. |
 | Boutique | Optional | Used for custom flag toppers. |
@@ -184,16 +192,26 @@ BannerWar keeps the original FlagWar configuration and adds BannerWar-specific s
 * `civics.civtechs` configures Infernal War Flags, Caesar Cipher, Attrition Doctrine, and War Economy.
 * `civics.war_weariness` configures all weariness changes, thresholds, and daily recovery.
 
+On upgrade, BannerWar moves existing percentage-labeled upkeep modifiers to `War Weariness` and starts
+the timer for existing positive balances with no offensive record. To adopt the new baseline on an
+existing server, set `civics.war_weariness.new_day.guaranteed_decrease` to `4` in the live config.
+`inactive_decrease` defaults to `8` and is the total daily decrease after `days_until_expired` days.
+The old `expired_banner_placer_decrease` setting is retired.
+
 Building
 --------
 
-BannerWar uses Maven.
+Install the API-capable TownyCivics JAR in your local Maven repository. The verified JAR has Maven
+version `1.1.7` and reports `1.1.6` in `plugin.yml`. Its `UpkeepAPI` exposes `incrementModifier`,
+`decrementModifier`, `incrementNationModifier`, and `decrementNationModifier`.
 
 ```bash
+mvn install:install-file -Dfile=/path/to/townycivics-1.1.7.jar -DgroupId=org.flintstqne -DartifactId=townycivics -Dversion=1.1.7 -Dpackaging=jar -DgeneratePom=true
 mvn clean package
 ```
 
-The shaded plugin jar is produced in `target/`.
+The shaded BannerWar JAR is produced in `target/`. Replace any older TownyCivics JAR in the server's
+`plugins/` directory with the same API-capable build before starting the server with the updated BannerWar JAR.
 
 Licensing
 ---------

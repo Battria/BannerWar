@@ -1,14 +1,15 @@
 package io.github.townyadvanced.flagwar.managers;
 
 import com.palmergames.bukkit.towny.TownyAPI;
+import com.palmergames.bukkit.towny.TownyEconomyHandler;
 import com.palmergames.bukkit.towny.object.*;
+import com.palmergames.bukkit.towny.object.economy.Account;
 import io.github.townyadvanced.flagwar.BannerWarAPI;
 import io.github.townyadvanced.flagwar.FlagWar;
 import io.github.townyadvanced.flagwar.database.BattleDatabase;
 import io.github.townyadvanced.flagwar.events.BattleResumeEvent;
 import io.github.townyadvanced.flagwar.events.BattleStartEvent;
 import io.github.townyadvanced.flagwar.objects.*;
-import io.github.townyadvanced.flagwar.util.BattleUtil;
 import io.github.townyadvanced.flagwar.util.Broadcasts;
 import org.bukkit.Bukkit;
 import org.bukkit.block.Block;
@@ -25,6 +26,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 
 public final class BattleManager {
@@ -191,6 +193,12 @@ public final class BattleManager {
      * @param defender the nation that houses the {@link Town} where the {@link Battle} is hosted
      */
     public void startBattle(Town contestedTown, Nation attacker, Nation defender, Resident bannerPlacer) {
+        startBattle(contestedTown, attacker, defender, bannerPlacer, 0, () -> null);
+    }
+
+    /** Starts a battle from an accepted placement using the price quoted when the banner was placed. */
+    public void startBattle(Town contestedTown, Nation attacker, Nation defender, Resident bannerPlacer,
+                            double bannerCost, Supplier<String> placementBlockReason) {
         String townName = contestedTown.getName();
         var townyAI = Bukkit.getPluginManager().getPlugin("townyAI");
         if (townyAI != null && !townyAI.isEnabled()) {
@@ -204,23 +212,79 @@ public final class BattleManager {
             if (TownyAPI.getInstance().getTown(townName) != contestedTown || getBattle(townName) != null) return;
             // Another battle may have started while the city-state lookup was pending.
             String blocked = getWarStartBlockReason(attacker);
+            if (blocked == null) blocked = placementBlockReason.get();
             if (blocked != null) {
-                Player player = bannerPlacer.getPlayer();
-                if (player != null) Broadcasts.sendErrorMessage(player, blocked);
+                reportBannerError(bannerPlacer, blocked);
                 return;
             }
+
             Town bannerPlacerTown = bannerPlacer.getTownOrNull();
-            Battle battle = new Battle(attacker, defender, contestedTown, result, this, bannerPlacer);
+            Account payer = null;
+            if (bannerCost > 0) {
+                try {
+                    if (!TownyEconomyHandler.isActive()) {
+                        reportBannerError(bannerPlacer, "The war banner payment is unavailable.");
+                        return;
+                    }
+                    payer = bannerPlacer.getAccount();
+                    if (!withdrawBannerFee(payer, bannerCost)) {
+                        reportBannerError(bannerPlacer, "Could not pay for the war banner.");
+                        return;
+                    }
+                } catch (RuntimeException error) {
+                    reportBannerError(bannerPlacer, "Could not pay for the war banner.");
+                    throw error;
+                }
+            }
+
+            Battle battle;
+            try {
+                battle = new Battle(attacker, defender, contestedTown, result, this, bannerPlacer);
+            } catch (RuntimeException error) {
+                if (payer != null) {
+                    try {
+                        if (!payer.deposit(bannerCost, "War - WarBannerCost refund")) {
+                            PLUGIN.getLogger().severe("Could not refund the war banner fee to " + bannerPlacer.getName());
+                        }
+                    } catch (RuntimeException refundError) {
+                        error.addSuppressed(refundError);
+                    }
+                }
+                reportBannerError(bannerPlacer, "Could not start the battle.");
+                throw error;
+            }
             ACTIVE_BATTLES.put(townName, battle);
             saveBattle(battle);
 
             logBannerPlacer(BannerPlacerRecord.of(bannerPlacerTown));
 
             Bukkit.getServer().getPluginManager().callEvent(new BattleStartEvent(battle, bannerPlacerTown));
+            if (battle.isRegenerationSkipped()) Broadcasts.sendWarWearinessWarning(battle);
         }, runnable -> SCHEDULER.runTask(PLUGIN, runnable)).exceptionally(error -> {
             PLUGIN.getLogger().log(Level.SEVERE, "Could not start battle at " + townName, error);
             return null;
         });
+    }
+
+    private boolean withdrawBannerFee(Account payer, double cost) {
+        synchronized (payer) {
+            if (!payer.canPayFromHoldings(cost)) return false;
+            double balanceBefore = payer.getHoldingBalance(false);
+            if (payer.withdraw(cost, "War - WarBannerCost")) return true;
+
+            // Towny can debit the payer before a closed-economy transfer to the server account fails.
+            double balanceAfter = payer.getHoldingBalance(false);
+            if (balanceAfter < balanceBefore && Math.abs((balanceBefore - balanceAfter) - cost) < 0.005
+                && !TownyEconomyHandler.add(payer, cost)) {
+                PLUGIN.getLogger().severe("Could not reverse the failed war banner debit for " + payer.getName());
+            }
+            return false;
+        }
+    }
+
+    private static void reportBannerError(Resident resident, String message) {
+        Player player = resident.getPlayer();
+        if (player != null) Broadcasts.sendErrorMessage(player, message);
     }
 
     /**
@@ -319,21 +383,6 @@ public final class BattleManager {
      */
     public void logBannerPlacer(BannerPlacerRecord bannerPlacerRecord) {
         DATABASE.insertOrUpdate(bannerPlacerRecord);
-    }
-
-    /**
-     * Returns every {@link Town} whose last banner placement happened a number of days ago that is greater than or equal to the specified number of days.
-     * @param days the specified number of days
-     */
-    public CompletableFuture<Collection<Town>> getAllExpiredBannerPlacers(long days) {
-        return DATABASE.getBannerPlacers().thenApply(bannerPlacerRecords -> {
-
-            Collection<Town> out = new ArrayList<>();
-            bannerPlacerRecords.forEach(bp -> {
-                if (BattleUtil.daysSince(bp.dayOfAttack()) >= days) out.add(bp.town());
-            });
-            return out;
-        });
     }
 
     /**

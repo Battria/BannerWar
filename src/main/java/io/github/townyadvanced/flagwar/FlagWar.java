@@ -39,6 +39,7 @@ import io.github.townyadvanced.flagwar.battle_tracking.TrackedBattleManager;
 import io.github.townyadvanced.flagwar.battle_tracking.listeners.FlagWarListener;
 import io.github.townyadvanced.flagwar.battle_tracking.listeners.VanillaListener;
 import io.github.townyadvanced.flagwar.battle_tracking.util.IdentityNameResolver;
+import io.github.townyadvanced.flagwar.command.BannerWarCommand;
 import io.github.townyadvanced.flagwar.command.ReloadConfig;
 import io.github.townyadvanced.flagwar.command.StageAdvance;
 import io.github.townyadvanced.flagwar.command.TownyAdminReloadAddon;
@@ -65,7 +66,6 @@ import io.github.townyadvanced.flagwar.objects.CellUnderAttack;
 import java.io.IOException;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -79,6 +79,7 @@ import java.util.logging.Logger;
 
 import io.github.townyadvanced.flagwar.util.Broadcasts;
 import io.github.townyadvanced.flagwar.util.CivicsUtil;
+import io.github.townyadvanced.flagwar.util.FormatUtil;
 import io.github.townyadvanced.flagwar.util.Messaging;
 import org.bstats.bukkit.Metrics;
 import org.flintstqne.adminCore.identity.IdentityApi;
@@ -179,9 +180,10 @@ public class FlagWar extends JavaPlugin {
 
         setInstance();
         initializeInstances();
-        CivicsUtil.init();
 
         if (loadConfig()) {
+            battleDatabase.loadWearinessHistory().join();
+            CivicsUtil.init(battleDatabase);
             setLocale();
 
             brandingMessage();
@@ -241,6 +243,7 @@ public class FlagWar extends JavaPlugin {
     private void getCommands() {
         getCommand("StageAdvance").setExecutor(new StageAdvance(this));
         getCommand("BannerWarReload").setExecutor(new ReloadConfig(this));
+        getCommand("bannerwar").setExecutor(new BannerWarCommand(this, trackedBattleManager));
     }
 
     private void setLocale() {
@@ -319,7 +322,7 @@ public class FlagWar extends JavaPlugin {
         warzoneListener = new WarzoneListener();
         outlawListener = new OutlawListener();
         battleListener = new BattleListener(battleManager);
-        wearinessListener = new WearinessListener(this, battleManager);
+        wearinessListener = new WearinessListener(this, battleDatabase);
         boutiqueListener = new BoutiqueListener();
         vanillaListener = new VanillaListener(trackedBattleManager);
         flagWarListener = new FlagWarListener(trackedBattleManager);
@@ -656,22 +659,7 @@ public class FlagWar extends JavaPlugin {
             throw new TownyException(Translate.fromPrefixed("error.area-not-in-nation"));
         }
 
-        checkTargetPeaceful(player, townyUniverse, landOwnerNation, attackingNation);
-
-        checkPlayerLimits(landOwnerTown, attackingTown, landOwnerNation, attackingNation);
-
-        // Check that attack takes place on the edge of a town
-        if (FlagWarConfig.isAttackingBordersOnly()
-            && !AreaSelectionUtil.isOnEdgeOfOwnership(landOwnerTown, worldCoord)) {
-            throw new TownyException(Translate.fromPrefixed("error.border-attack-only"));
-        }
-
-        // Check if the attack can be cancelled due to neighbouring plots.
-        if (FlagWarConfig.isAttackingLimitedByNeighbouringPlots()
-            && isThisPlotProtectedByNeighbours(worldCoord)) {
-            throw new TownyException(Translate.fromPrefixed("error.neighbouring-plots-protect-this-townblock",
-                FlagWarConfig.numberOfNeighbouringPlotsToPreventAttack()));
-        }
+        checkFlagClaimRestrictions(player, townBlock, landOwnerTown, attackingTown, landOwnerNation, attackingNation);
 
         BigDecimal costToPlaceWarFlag = BigDecimal.valueOf(FlagWarConfig.getCostToPlaceWarFlag());
         if (TownyEconomyHandler.isActive()) {
@@ -707,6 +695,23 @@ public class FlagWar extends JavaPlugin {
             },  delay);
 
         return true;
+    }
+
+    /** Checks claim-wide restrictions shared by flag placement and the cost preview. */
+    public static void checkFlagClaimRestrictions(Player player, TownBlock townBlock, Town defendingTown,
+                                                  Town attackingTown, Nation defendingNation, Nation attackingNation)
+        throws TownyException {
+        checkTargetPeaceful(player, TownyUniverse.getInstance(), defendingNation, attackingNation);
+        checkPlayerLimits(defendingTown, attackingTown, defendingNation, attackingNation);
+
+        WorldCoord coord = townBlock.getWorldCoord();
+        if (FlagWarConfig.isAttackingBordersOnly() && !AreaSelectionUtil.isOnEdgeOfOwnership(defendingTown, coord)) {
+            throw new TownyException(Translate.fromPrefixed("error.border-attack-only"));
+        }
+        if (FlagWarConfig.isAttackingLimitedByNeighbouringPlots() && isThisPlotProtectedByNeighbours(coord)) {
+            throw new TownyException(Translate.fromPrefixed("error.neighbouring-plots-protect-this-townblock",
+                FlagWarConfig.numberOfNeighbouringPlotsToPreventAttack()));
+        }
     }
 
     private static void flagPlacementChecks(final Block block) throws TownyException {
@@ -782,7 +787,7 @@ public class FlagWar extends JavaPlugin {
             Messaging.debug("Resident for Player %s was NULL.", atkPlayer);
             return;
         }
-        double costAdj = cost.setScale(2, RoundingMode.HALF_EVEN).doubleValue();
+        double costAdj = FormatUtil.roundMoney(cost).doubleValue();
         atkRes.getAccount().withdraw(costAdj, "War - WarFlagCost");
 
         String paid = Translate.fromPrefixed("warflag-purchased", TownyEconomyHandler.getFormattedBalance(costAdj));

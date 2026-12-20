@@ -39,13 +39,22 @@ public final class DatabaseManager {
             Spawn TEXT,
             OutpostSpawns TEXT NOT NULL DEFAULT '',
             BannerPlacer TEXT NOT NULL,
-            SnapshotId TEXT
+            SnapshotId TEXT,
+            RegenerationSkipped BOOLEAN NOT NULL DEFAULT FALSE
         );
         """,
         """
         CREATE TABLE IF NOT EXISTS BannerPlacer (
             Town TEXT PRIMARY KEY NOT NULL,
             AttackDay INTEGER NOT NULL
+        );
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS WearinessStart (
+            Owner TEXT NOT NULL,
+            IsNation BOOLEAN NOT NULL,
+            StartDay INTEGER NOT NULL,
+            PRIMARY KEY(Owner, IsNation)
         );
         """,
         """
@@ -181,6 +190,8 @@ public final class DatabaseManager {
                 stmt.execute("ALTER TABLE Battle ADD COLUMN OutpostSpawns TEXT NOT NULL DEFAULT '';");
             if (!tableHasColumn(BATTLE_TABLE_NAME, "SnapshotId"))
                 stmt.execute("ALTER TABLE Battle ADD COLUMN SnapshotId TEXT;");
+            if (!tableHasColumn(BATTLE_TABLE_NAME, "RegenerationSkipped"))
+                stmt.execute("ALTER TABLE Battle ADD COLUMN RegenerationSkipped BOOLEAN NOT NULL DEFAULT FALSE;");
         }
     }
 

@@ -1,7 +1,14 @@
 package io.github.townyadvanced.flagwar.util;
 
+import com.palmergames.bukkit.towny.TownyAPI;
+import io.github.townyadvanced.flagwar.BannerWarAPI;
 import io.github.townyadvanced.flagwar.FlagWar;
 import io.github.townyadvanced.flagwar.config.BannerWarConfig;
+import io.github.townyadvanced.flagwar.objects.Battle;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.entity.Player;
@@ -111,6 +118,25 @@ public final class Broadcasts {
      */
     public static void broadcastMessage(String msg) {
         Bukkit.getServer().broadcastMessage(prepareBroadcastMessage(msg));
+    }
+
+    /** Sends the battle-start crisis warning to the defending nation and its allies. */
+    public static void sendWarWearinessWarning(Battle battle) {
+        String town = battle.getContestedTown().getName();
+        String warning = CivicsUtil.isFederation(battle.getDefender())
+            ? "Your war weariness places " + town + " in crisis: IT WILL NOT REGENERATE FOLLOWING THIS WAR!"
+            : "Your war weariness places your nation in crisis: " + town + " WILL NOT REGENERATE FOLLOWING THIS WAR!";
+        Component message = Component.text()
+            .decoration(TextDecoration.BOLD, false)
+            .append(Component.text("[", NamedTextColor.DARK_GRAY))
+            .append(Component.text("War", TextColor.color(0x792A31)))
+            .append(Component.text("] ", NamedTextColor.DARK_GRAY))
+            .append(Component.text(warning, TextColor.color(0xE28413)))
+            .build();
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            if (BannerWarAPI.isAssociatedWithDefender(TownyAPI.getInstance().getResident(player), battle))
+                player.sendMessage(message);
+        }
     }
 
     /**

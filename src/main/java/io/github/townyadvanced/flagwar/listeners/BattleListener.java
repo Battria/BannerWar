@@ -1,13 +1,15 @@
 package io.github.townyadvanced.flagwar.listeners;
 
-import com.google.common.base.Objects;
 import com.palmergames.bukkit.towny.TownyAPI;
+import com.palmergames.bukkit.towny.TownyEconomyHandler;
 import com.palmergames.bukkit.towny.event.DeleteNationEvent;
 import com.palmergames.bukkit.towny.event.DeleteTownEvent;
+import com.palmergames.bukkit.towny.event.PlayerChangePlotEvent;
 import com.palmergames.bukkit.towny.event.TownPreClaimEvent;
 import com.palmergames.bukkit.towny.event.actions.TownyBuildEvent;
 import com.palmergames.bukkit.towny.object.*;
 import io.github.townyadvanced.flagwar.BannerWarAPI;
+import io.github.townyadvanced.flagwar.FlagWar;
 import io.github.townyadvanced.flagwar.config.BannerWarConfig;
 import io.github.townyadvanced.flagwar.managers.BattleManager;
 import io.github.townyadvanced.flagwar.objects.CellUnderAttack;
@@ -18,18 +20,34 @@ import io.github.townyadvanced.flagwar.objects.Battle;
 import io.github.townyadvanced.flagwar.objects.BattleStage;
 import io.github.townyadvanced.flagwar.util.BattleUtil;
 import io.github.townyadvanced.flagwar.util.FormatUtil;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.TextColor;
+import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Tag;
 import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
 import org.flintstqne.townyCivics.api.TownyCivicsAPI;
+
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
 
 public class BattleListener implements Listener {
 
@@ -40,126 +58,250 @@ public class BattleListener implements Listener {
     private static final String PLAYERS_ONLINE_ERROR =
         "There must be a minimum of %s online in %s for a battle to occur!";
 
+    private static final TextColor BASE_TEXT = TextColor.color(0xE2E2E2);
+    private static final TextColor CHARGE = TextColor.color(0xE28413);
+    private final Map<PlacementKey, BannerPlacement> approvedBanners = new HashMap<>();
+
+    private record PlacementKey(UUID playerId, Location location) {}
+
+    private record BannerPlacement(TownyBuildEvent event, Town town, Nation attacker, Nation defender,
+                                   Resident resident, double cost) {}
+
     public BattleListener(final BattleManager manager) {
         this.BATTLE_MANAGER = manager;
     }
 
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onItemHeld(PlayerItemHeldEvent event) {
+        Player player = event.getPlayer();
+        showPlacementCost(player, WorldCoord.parseWorldCoord(player), player.getInventory().getItem(event.getNewSlot()));
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onInventoryClick(InventoryClickEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player) || event.getAction() == InventoryAction.NOTHING) return;
+
+        int heldSlot = player.getInventory().getHeldItemSlot();
+        if (event.getAction() == InventoryAction.MOVE_TO_OTHER_INVENTORY
+            || event.getHotbarButton() == heldSlot
+            || (event.getClickedInventory() instanceof PlayerInventory && event.getSlot() == heldSlot)) {
+            previewAfterInventoryMove(player, heldSlot);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onInventoryDrag(InventoryDragEvent event) {
+        if (!(event.getWhoClicked() instanceof Player player)) return;
+
+        int heldSlot = player.getInventory().getHeldItemSlot();
+        var view = event.getView();
+        if (event.getRawSlots().stream().anyMatch(slot ->
+            view.getInventory(slot) instanceof PlayerInventory && view.convertSlot(slot) == heldSlot)) {
+            previewAfterInventoryMove(player, heldSlot);
+        }
+    }
+
+    private void previewAfterInventoryMove(Player player, int heldSlot) {
+        PlayerInventory inventory = player.getInventory();
+        ItemStack previous = inventory.getItemInMainHand();
+        Material previousType = previous.getType();
+        int previousAmount = previous.getAmount();
+
+        // Inventory events run before Minecraft applies the transfer, including the shift-click destination.
+        Bukkit.getScheduler().runTask(FlagWar.getInstance(), () -> {
+            if (!player.isOnline() || inventory.getHeldItemSlot() != heldSlot) return;
+
+            ItemStack current = inventory.getItemInMainHand();
+            if (current.getType() != previousType || current.getAmount() > previousAmount) {
+                showPlacementCost(player, WorldCoord.parseWorldCoord(player), current);
+            }
+        });
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onClaimEntry(PlayerChangePlotEvent event) {
+        WorldCoord destination = event.getTo();
+        if (destination.getTownBlockOrNull() == null) return;
+
+        Player player = event.getPlayer();
+        Bukkit.getScheduler().runTask(FlagWar.getInstance(), () -> {
+            if ((event.getMoveEvent() == null || !event.getMoveEvent().isCancelled())
+                && player.isOnline() && destination.equals(WorldCoord.parseWorldCoord(player))) {
+                showPlacementCost(player, destination, player.getInventory().getItemInMainHand());
+            }
+        });
+    }
+
+    private void showPlacementCost(Player player, WorldCoord coord, ItemStack item) {
+        if (item == null || !TownyEconomyHandler.isActive()) return;
+
+        boolean banner = Tag.BANNERS.isTagged(item.getType());
+        if (!banner && !Tag.FENCES.isTagged(item.getType())) return;
+
+        TownBlock claim = coord.getTownBlockOrNull();
+        Town town = claim == null ? null : claim.getTownOrNull();
+        if (town == null) return;
+
+        Resident resident = TownyAPI.getInstance().getResident(player.getUniqueId());
+        if (banner) {
+            Town home = resident == null ? null : resident.getTownOrNull();
+            Nation attacker = home == null ? null : home.getNationOrNull();
+            Nation defender = town.getNationOrNull();
+            if (attacker != null && defender != null && !BannerWarAPI.isAssociatedWithNation(resident, defender)
+                && BATTLE_MANAGER.getWarStartBlockReason(attacker) == null
+                && getBannerBlockReason(claim, town, home, attacker, defender) == null) {
+                sendPlacementCost(player, "Banner cost: ", FlagWarConfig.getCostToPlaceWarBanner());
+            }
+        } else if (FlagWarBlockListener.canPreviewFlag(player, claim, town, resident)) {
+            sendPlacementCost(player, "Flag cost: ", FlagWarConfig.getCostToPlaceWarFlag());
+        }
+    }
+
+    private static void sendPlacementCost(Player player, String label, double cost) {
+        if (!Double.isFinite(cost)) return;
+        player.sendActionBar(Component.text(label, BASE_TEXT)
+            .append(Component.text(FormatUtil.formatPlacementCost(Math.max(0, cost)), CHARGE)));
+    }
+
     @EventHandler (priority = EventPriority.HIGH)
     public void onBannerBlockPlace(TownyBuildEvent event) {
+        if (!Tag.BANNERS.isTagged(event.getMaterial())) return;
+
         TownBlock townBlock = event.getTownBlock();
+        Town town = townBlock == null ? null : townBlock.getTownOrNull();
+        if (town == null) return;
 
-        if (townBlock == null
-            || townBlock.getTownOrNull() == null
-            || !Tag.BANNERS.isTagged(event.getMaterial()))
-                return;
-
-        Resident r = TownyAPI.getInstance().getResident(event.getPlayer().getUniqueId());
-        Town town = townBlock.getTownOrNull();
-
-        if (r == null || r.getTownOrNull() == null
-            || r.getTownOrNull().getNationOrNull() == null)
-                return;
-
+        Resident resident = TownyAPI.getInstance().getResident(event.getPlayer().getUniqueId());
+        Town home = resident == null ? null : resident.getTownOrNull();
+        Nation attacker = home == null ? null : home.getNationOrNull();
         Nation defender = town.getNationOrNull();
-        Nation attacker = r.getTownOrNull().getNationOrNull();
-        int minOnInTown = FlagWarConfig.getMinPlayersOnlineInTownForWar();
-        int minOnInNation = FlagWarConfig.getMinPlayersOnlineInNationForWar();
-        int minOnInAttackerNation = FlagWarConfig.getMinAttackingPlayersOnlineInNationForWar();
-        int minOnInAttackerTown = FlagWarConfig.getMinAttackingPlayersOnlineInTownForWar();
+        if (attacker == null || BannerWarAPI.isAssociatedWithNation(resident, defender)) return;
 
-        int onlineResidents =
-            town.getResidents().stream().filter(Resident::isOnline).toList().size();
-
-        if (BannerWarAPI.isAssociatedWithNation(r, defender)) return;
-
-        Battle battle = BannerWarAPI.getBattleAt(townBlock);
-
-        if (!townBlock.getWorld().isWarAllowed()) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), "The world is not allowed to war!");
+        String blocked = getBannerBlockReason(townBlock, town, home, attacker, defender);
+        if (blocked != null) {
+            Broadcasts.sendErrorMessage(event.getPlayer(), blocked);
             return;
         }
 
-        if (!town.isAllowedToWar()) {
-            Broadcasts.sendErrorMessage(event.getPlayer(),  "The town is not allowed to war!");
-            return;
-        }
-
-        if (!FlagWarConfig.isAllowingAttacks()) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), "This server is not configured to allow attacks!");
-            return;
-        }
-
-        if (r.getTownOrNull().getTownBlocks().isEmpty()) {
-            Broadcasts.sendErrorMessage(event.getPlayer(),  "You cannot attack another nation if your town has 0 claims!");
-            return;
-        }
-
-        if (defender == null && battle == null) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), "This town is not part of a nation!");
-            return;
-        }
-
-        if (!town.hasHomeBlock() || Objects.equal(town.getHomeBlockOrNull(), null)) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), "A town with no home block is a town not worth attacking!");
-            return;
-        }
-
-
-        if (defender != null && TownyCivicsAPI.getInstance().isNationNeutral(defender)) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), "You cannot attack a peaceful nation!");
-            return;
-        }
-
-        if (attacker != null && attacker.isNeutral()) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), "You cannot attack as a peaceful nation!");
-            return;
-        }
-
-        if (battle != null) {
-
-            if (battle.getCurrentStage() == BattleStage.DORMANT)
-                Broadcasts.sendErrorMessage(event.getPlayer(),  "This town has recently been in a battle! " +
-                    "You can attack it again in " + FormatUtil.getFormattedTime(battle.getTimeRemainingForCurrentStage()) + ".");
-            else
-                Broadcasts.sendErrorMessage(event.getPlayer(),  "This town is already under a battle!");
-
-            return;
-        }
-
-        if (attacker != null && !attacker.hasEnemy(defender)) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), "You are not enemies with this nation!");
-            return;
-        }
-
-        if (onlineResidents < minOnInTown) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), String.format(PLAYERS_ONLINE_ERROR, FormatUtil.tryGetPlural("player", minOnInTown), town.getName()));
-            return;
-        }
-
-        if (onlineResidents < minOnInNation) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), String.format(PLAYERS_ONLINE_ERROR, FormatUtil.tryGetPlural("player", minOnInNation), defender.getName()));
-            return;
-        }
-
-        if (onlineResidents < minOnInAttackerNation) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), String.format(PLAYERS_ONLINE_ERROR, FormatUtil.tryGetPlural("player", minOnInAttackerNation), attacker));
-            return;
-        }
-
-        if (onlineResidents < minOnInAttackerTown) {
-            Broadcasts.sendErrorMessage(event.getPlayer(), String.format(PLAYERS_ONLINE_ERROR, FormatUtil.tryGetPlural("player", minOnInAttackerTown), r.getTownOrNull().getName()));
-            return;
-        }
-
-        String blocked = BATTLE_MANAGER.getWarStartBlockReason(attacker);
+        blocked = BATTLE_MANAGER.getWarStartBlockReason(attacker);
         if (blocked != null) {
             event.setCancelled(true);
             Broadcasts.sendErrorMessage(event.getPlayer(), blocked);
             return;
         }
 
+        double cost = TownyEconomyHandler.isActive()
+            ? FormatUtil.roundMoney(BigDecimal.valueOf(FlagWarConfig.getCostToPlaceWarBanner())).doubleValue() : 0;
+        if (cost > 0 && !resident.getAccount().canPayFromHoldings(cost)) {
+            event.setCancelled(true);
+            event.setCancelMessage("You do not have enough money to place a war banner.");
+            return;
+        }
+
+        var key = new PlacementKey(event.getPlayer().getUniqueId(), event.getBlock().getLocation());
+        var approval = new BannerPlacement(event, town, attacker, defender, resident, cost);
+        approvedBanners.put(key, approval);
+        Bukkit.getScheduler().runTask(FlagWar.getInstance(), () -> approvedBanners.remove(key, approval));
         event.setCancelled(false);
-        BATTLE_MANAGER.startBattle(town, attacker, defender, r);
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onConfirmedBannerPlace(BlockPlaceEvent event) {
+        if (approvedBanners.isEmpty()) return;
+        var key = new PlacementKey(event.getPlayer().getUniqueId(), event.getBlockPlaced().getLocation());
+        BannerPlacement approval = approvedBanners.remove(key);
+        if (approval == null || !Tag.BANNERS.isTagged(event.getBlockPlaced().getType())) return;
+
+        // Towny's build check runs inside the Bukkit placement event. Wait for Bukkit to finish dispatching it.
+        Bukkit.getScheduler().runTask(FlagWar.getInstance(), () -> {
+            if (event.isCancelled() || !event.canBuild() || approval.event().isCancelled()) return;
+
+            WorldCoord coord = WorldCoord.parseWorldCoord(event.getBlockPlaced());
+            BATTLE_MANAGER.startBattle(approval.town(), approval.attacker(), approval.defender(), approval.resident(),
+                approval.cost(), () -> recheckBannerPlacement(approval, coord));
+        });
+    }
+
+    private String recheckBannerPlacement(BannerPlacement approval, WorldCoord coord) {
+        TownBlock claim = coord.getTownBlockOrNull();
+        Town home = approval.resident().getTownOrNull();
+        if (claim == null || claim.getTownOrNull() != approval.town() || home == null
+            || home.getNationOrNull() != approval.attacker() || approval.town().getNationOrNull() != approval.defender()
+            || BannerWarAPI.isAssociatedWithNation(approval.resident(), approval.defender())) {
+            return "The claim or nation membership changed before the battle could start.";
+        }
+        return getBannerBlockReason(claim, approval.town(), home, approval.attacker(), approval.defender());
+    }
+
+    private static String getBannerBlockReason(TownBlock townBlock, Town town, Town attackingTown,
+                                               Nation attacker, Nation defender) {
+        if (!townBlock.getWorld().isWarAllowed()) {
+            return "The world is not allowed to war!";
+        }
+
+        if (!town.isAllowedToWar()) {
+            return "The town is not allowed to war!";
+        }
+
+        if (!FlagWarConfig.isAllowingAttacks()) {
+            return "This server is not configured to allow attacks!";
+        }
+
+        if (attackingTown.getTownBlocks().isEmpty()) {
+            return "You cannot attack another nation if your town has 0 claims!";
+        }
+
+        Battle battle = BannerWarAPI.getBattleAt(townBlock);
+        if (defender == null && battle == null) {
+            return "This town is not part of a nation!";
+        }
+
+        if (!town.hasHomeBlock() || town.getHomeBlockOrNull() == null) {
+            return "A town with no home block is a town not worth attacking!";
+        }
+
+        if (defender != null && TownyCivicsAPI.getInstance().isNationNeutral(defender)) {
+            return "You cannot attack a peaceful nation!";
+        }
+
+        if (attacker.isNeutral()) {
+            return "You cannot attack as a peaceful nation!";
+        }
+
+        if (battle != null) {
+            if (battle.getCurrentStage() == BattleStage.DORMANT) {
+                return "This town has recently been in a battle! You can attack it again in "
+                    + FormatUtil.getFormattedTime(battle.getTimeRemainingForCurrentStage()) + ".";
+            }
+            return "This town is already under a battle!";
+        }
+
+        if (!attacker.hasEnemy(defender)) {
+            return "You are not enemies with this nation!";
+        }
+
+        long onlineResidents = town.getResidents().stream().filter(Resident::isOnline).count();
+        int minOnInTown = FlagWarConfig.getMinPlayersOnlineInTownForWar();
+        if (onlineResidents < minOnInTown) {
+            return String.format(PLAYERS_ONLINE_ERROR, FormatUtil.tryGetPlural("player", minOnInTown), town.getName());
+        }
+
+        int minOnInNation = FlagWarConfig.getMinPlayersOnlineInNationForWar();
+        if (onlineResidents < minOnInNation) {
+            return String.format(PLAYERS_ONLINE_ERROR, FormatUtil.tryGetPlural("player", minOnInNation), defender.getName());
+        }
+
+        int minOnInAttackerNation = FlagWarConfig.getMinAttackingPlayersOnlineInNationForWar();
+        if (onlineResidents < minOnInAttackerNation) {
+            return String.format(PLAYERS_ONLINE_ERROR, FormatUtil.tryGetPlural("player", minOnInAttackerNation), attacker);
+        }
+
+        int minOnInAttackerTown = FlagWarConfig.getMinAttackingPlayersOnlineInTownForWar();
+        if (onlineResidents < minOnInAttackerTown) {
+            return String.format(PLAYERS_ONLINE_ERROR, FormatUtil.tryGetPlural("player", minOnInAttackerTown), attackingTown.getName());
+        }
+
+        return null;
     }
 
     @EventHandler

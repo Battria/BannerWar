@@ -249,6 +249,8 @@ All events are in `io.github.townyadvanced.flagwar.events` and follow Bukkit's s
 | `BattleFlaggableEvent` | No | A battle enters the `FLAG` stage. | `getBattle()` |
 | `BattleEndEvent` | No | A battle is won by either the defense or attack. | `getBattle()`, `isDefenseWon()` |
 | `BattleRuinEvent` | No | A defense is lost and the town enters ruined state. | `getBattle()`, `getRuinDuration()` |
+| `TownRegenerationFinishEvent` | No | BannerWar finishes restoring the town from its pre-war snapshot. | `getBattle()`, `getTown()` |
+| `TownRegenerationSkippedEvent` | No | An affected battle enters cooldown without block regeneration, after any Towny reclaim. | `getBattle()`, `getTown()` |
 | `BattlePrematureEndEvent` | No | A battle is removed early, such as when required Towny entities are disbanded. | `getBattle()` |
 
 ### Cell/flag events

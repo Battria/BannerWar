@@ -2,6 +2,7 @@ package io.github.townyadvanced.flagwar.battle_maps;
 
 import com.palmergames.bukkit.towny.object.WorldCoord;
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import io.github.townyadvanced.flagwar.battle_tracking.BattleResultUploader;
 import io.github.townyadvanced.flagwar.database.TrackerDatabase.BattleResultPackage;
@@ -71,9 +72,8 @@ public final class BattleMapService {
             if (path == null || claims.isEmpty()) return;
             MapSettings settings = MapSettings.read(plugin.getConfig().getConfigurationSection("battle_maps"));
             Input input = new Input(layout(settings.size(), claims), settings);
-            TerrainPalette palette = palette();
             var saved = writeAsync("initialize " + path, () -> writeJson(path.resolve(INPUT), input));
-            active.put(battle.getContestedTown().getName(), new Replay(path, terrain(battle, path, input, palette, saved)));
+            active.put(battle.getContestedTown().getName(), new Replay(path, terrain(battle, path, input, saved)));
         } catch (Exception e) {
             warn("start replay for " + battle.getContestedTown().getName(), e);
         }
@@ -87,7 +87,7 @@ public final class BattleMapService {
             Input input = readJson(path.resolve(INPUT), Input.class);
             var recovered = writeAsync("recover " + path, () -> trimJournal(path.resolve(JOURNAL)));
             CompletableFuture<Void> ready = Files.isRegularFile(path.resolve(TERRAIN)) ? recovered
-                : terrain(battle, path, input, palette(), recovered);
+                : terrain(battle, path, input, recovered);
             active.put(battle.getContestedTown().getName(), new Replay(path, ready));
             return true;
         } catch (Exception e) {
@@ -107,18 +107,24 @@ public final class BattleMapService {
         return TerrainPalette.load(plugin);
     }
 
-    private CompletableFuture<Void> terrain(Battle battle, Path path, Input input, TerrainPalette palette,
-                                            CompletableFuture<Void> initialized) {
-        // Queue on the snapshot worker immediately, ahead of any restore that can retire the schematics.
+    private CompletableFuture<Void> terrain(Battle battle, Path path, Input input,
+                                            CompletableFuture<Void> initialized) throws Exception {
         var raster = new TerrainRaster(input.layout(), input.settings().background());
+        if (battle.isRegenerationSkipped()) return initialized.thenCompose(ignored -> saveTerrain(path, raster));
+
+        // Queue on the snapshot worker immediately, ahead of any restore that can retire the schematics.
+        TerrainPalette palette = palette();
         var sampled = WorldEditService.sampleBattleTerrain(battle.getContestedTown(), battle.getInitialTownBlocksAsWorldCoords(),
             battle.getSnapshotIdForStorage(), raster, palette::color, palette::isWater);
-        return initialized.thenCombine(sampled, (ignored, result) -> result).thenCompose(result ->
-            writeAsync("save terrain " + path, () -> {
-                Path temp = path.resolve(TERRAIN + ".tmp");
-                if (!ImageIO.write(result.image(), "png", temp.toFile())) throw new IOException("PNG writer unavailable");
-                publish(temp, path.resolve(TERRAIN));
-            }));
+        return initialized.thenCombine(sampled, (ignored, result) -> result).thenCompose(result -> saveTerrain(path, result));
+    }
+
+    private CompletableFuture<Void> saveTerrain(Path path, TerrainRaster raster) {
+        return writeAsync("save terrain " + path, () -> {
+            Path temp = path.resolve(TERRAIN + ".tmp");
+            if (!ImageIO.write(raster.image(), "png", temp.toFile())) throw new IOException("PNG writer unavailable");
+            publish(temp, path.resolve(TERRAIN));
+        });
     }
 
     private static MapLayout layout(int size, Collection<WorldCoord> claims) {
@@ -191,6 +197,46 @@ public final class BattleMapService {
                 warn("list pending replays", e);
             }
         }, renderer);
+    }
+
+    /** Resends both GIFs for one battle, rendering its saved replay first if necessary. */
+    public CompletableFuture<Boolean> retryUpload(long battleId) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                Path result = resultDirectory.resolve(Long.toString(battleId));
+                if (!Files.exists(result.resolve(READY))) {
+                    result = renderSavedReplay(battleId);
+                    if (result == null) return false;
+                }
+                if (!uploader.uploadMaps(battleId, result)) {
+                    throw new IOException("Website upload settings are unavailable.");
+                }
+                Files.write(result.resolve(UPLOADED), new byte[0]);
+                return true;
+            } catch (Exception e) {
+                if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+                throw new IllegalStateException("Battle " + battleId + " result uploaded. Replay map retry failed. " + e.getMessage(), e);
+            }
+        }, renderer);
+    }
+
+    private Path renderSavedReplay(long battleId) throws IOException {
+        if (!Files.isDirectory(activeDirectory)) return null;
+        try (var paths = Files.list(activeDirectory)) {
+            for (Path path : paths.toList()) {
+                Path saved = path.resolve(COMPLETION);
+                if (!Files.isRegularFile(saved)) continue;
+                Completion completion;
+                try {
+                    completion = readJson(saved, Completion.class);
+                } catch (IOException | JsonParseException e) {
+                    warn("read replay completion " + saved, e);
+                    continue;
+                }
+                if (completion != null && completion.id() == battleId) return render(path, completion);
+            }
+        }
+        return null;
     }
 
     private Path render(Path replay, Completion completion) {

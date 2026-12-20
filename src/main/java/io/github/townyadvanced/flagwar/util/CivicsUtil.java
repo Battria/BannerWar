@@ -1,18 +1,25 @@
 package io.github.townyadvanced.flagwar.util;
 
 import com.palmergames.bukkit.towny.TownyAPI;
+import com.palmergames.bukkit.towny.TownyUniverse;
 import com.palmergames.bukkit.towny.object.Nation;
 import com.palmergames.bukkit.towny.object.Resident;
 import com.palmergames.bukkit.towny.object.Town;
 import io.github.townyadvanced.flagwar.FlagWar;
 import io.github.townyadvanced.flagwar.config.BannerWarConfig;
-import org.bukkit.Bukkit;
+import io.github.townyadvanced.flagwar.database.BattleDatabase;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.flintstqne.townyCivics.CivTech.CivTech;
 import org.flintstqne.townyCivics.CivTech.CivTechRarity;
 import org.flintstqne.townyCivics.CivTech.CivTechType;
+import org.flintstqne.townyCivics.UpkeepAPI.UpkeepAPI;
 import org.flintstqne.townyCivics.api.TownyCivicsAPI;
+
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.DoubleConsumer;
+import java.util.regex.Pattern;
 
 public final class CivicsUtil {
 
@@ -20,6 +27,8 @@ public final class CivicsUtil {
 
     /** Holds the {@link TownyCivicsAPI} that this class interacts with. */
     private static TownyCivicsAPI api;
+    private static UpkeepAPI upkeep;
+    private static BattleDatabase battleDatabase;
 
     /** Holds the {@link Plugin} instance. */
     public static final Plugin PLUGIN = FlagWar.getInstance();
@@ -27,7 +36,7 @@ public final class CivicsUtil {
     /** Holds the ID of the name of the war weariness upkeep modifier. */
     public static final String WEARINESS = "War Weariness";
 
-    public static final String FORMATTED_WEARINESS = "War Weariness (%d%%)";
+    private static final Pattern LEGACY_WEARINESS = Pattern.compile("War Weariness \\(-?\\p{Nd}+%\\)");
 
     /** Holds the ID of the Caesar cipher {@link CivTech}. */
     public static final String CAESAR_CIPHER = "bannerwar_caesar_cipher";
@@ -63,6 +72,7 @@ public final class CivicsUtil {
 
     /** Unregisters the {@link CivTech}s related to BannerWar. */
     public static void unRegisterCivTechs() {
+        if (api == null) return;
 
         api.unregisterCivTech(ATTRITION_DOCTRINE);
         api.unregisterCivTech(WAR_ECONOMY);
@@ -70,12 +80,39 @@ public final class CivicsUtil {
         api.unregisterCivTech(CAESAR_CIPHER);
     }
 
-    /** Initialization steps such as getting the {@link #api} and registering the {@link CivTech}s.  */
-    public static void init() {
-        Bukkit.getScheduler().runTaskLater(PLUGIN, () -> {
-            api = TownyCivicsAPI.getInstance();
-            registerCivTechs();
-        }, 1);
+    public static void init(BattleDatabase database) {
+        battleDatabase = database;
+        upkeep = UpkeepAPI.getInstance();
+        migrateWeariness(TownyUniverse.getInstance(), BannerWarConfig.getCurrentTownyDay());
+        api = TownyCivicsAPI.getInstance();
+        registerCivTechs();
+    }
+
+    private static void migrateWeariness(TownyUniverse universe, long day) {
+        for (Town town : universe.getTowns()) {
+            double amount = migrateWeariness(upkeep.getUpkeepModifiers(town),
+                value -> upkeep.addUpkeepModifier(town, WEARINESS, value),
+                name -> upkeep.removeUpkeepModifier(town, name));
+            if (amount > 0) battleDatabase.getOrRecordWearinessStart(town, day);
+        }
+        for (Nation nation : universe.getNations()) {
+            double amount = migrateWeariness(upkeep.getNationUpkeepModifiers(nation),
+                value -> upkeep.addNationUpkeepModifier(nation, WEARINESS, value),
+                name -> upkeep.removeNationUpkeepModifier(nation, name));
+            if (amount > 0) battleDatabase.getOrRecordWearinessStart(nation, day);
+        }
+    }
+
+    private static double migrateWeariness(Map<String, Double> modifiers, DoubleConsumer store, Consumer<String> remove) {
+        var legacy = modifiers.keySet().stream().filter(LEGACY_WEARINESS.asMatchPredicate()).toList();
+        Double amount = modifiers.get(WEARINESS);
+        if (amount == null) {
+            amount = legacy.stream().mapToDouble(modifiers::get).sum();
+            if (amount > 0) store.accept(amount);
+        }
+        // An existing stable key already includes the legacy balance if cleanup was interrupted.
+        legacy.forEach(remove);
+        return amount;
     }
 
     /**
@@ -165,75 +202,44 @@ public final class CivicsUtil {
     }
 
     public static double getWeariness(Town town) {
-        if (town == null) return 0.0;
-
-        for (var set : api.getUpkeepModifiers(town).entrySet()) {
-            String name  = set.getKey();
-            double value = set.getValue();
-
-            if (name.contains(WEARINESS)) return value;
-        }
-
-        return 0.0;
+        return town == null ? 0 : upkeep.getModifier(town, WEARINESS);
     }
 
     public static double getWeariness(Nation nation) {
-        if (nation == null) return 0.0;
-
-        for (var set : api.getNationUpkeepModifiers(nation).entrySet()) {
-            String name  = set.getKey();
-            double value = set.getValue();
-
-            if (name.contains(WEARINESS)) return value;
-        }
-
-        return 0.0;    }
+        return nation == null ? 0 : upkeep.getNationModifier(nation, WEARINESS);
+    }
 
     public static double getWearinessAsPercentage(Town town) {
-        return getWeariness(town)/BannerWarConfig.getBaseWearinessValue();
+        return getWeariness(town) / BannerWarConfig.getBaseWearinessValue();
     }
 
     public static double getWearinessAsPercentage(Nation nation) {
-        return getWeariness(nation)/BannerWarConfig.getBaseWearinessValue();
+        return getWeariness(nation) / BannerWarConfig.getBaseWearinessValue();
     }
 
-    private static void changeTownWeariness(Town town, double d) {
-        double h = d*BannerWarConfig.getBaseWearinessValue();
-
+    private static void changeTownWeariness(Town town, double points) {
+        double amount = points * BannerWarConfig.getBaseWearinessValue();
         if (town == null) {
-            PLUGIN.getLogger().warning("Cannot change weariness by " + h + " because town is null!");
+            PLUGIN.getLogger().warning("Cannot change weariness by " + amount + " because town is null!");
             return;
         }
 
-        double initialValue = getWeariness(town);
-        double finalValue = Math.max(initialValue + h, 0);
-
-        String oldName = String.format(FORMATTED_WEARINESS, Math.round(toPercentage(initialValue)));
-        String newName = String.format(FORMATTED_WEARINESS, Math.round(toPercentage(finalValue)));
-
-        api.removeUpkeepModifier(town, oldName);
-        api.addUpkeepModifier(town, newName, finalValue);
+        if (amount > 0 && upkeep.incrementModifier(town, WEARINESS, amount) > 0)
+            battleDatabase.getOrRecordWearinessStart(town, BannerWarConfig.getCurrentTownyDay());
+        else if (amount < 0)
+            upkeep.decrementModifier(town, WEARINESS, -amount);
     }
 
-    private static void changeNationWeariness(Nation nation, double d) {
-        double h = d*BannerWarConfig.getBaseWearinessValue();
-
+    private static void changeNationWeariness(Nation nation, double points) {
+        double amount = points * BannerWarConfig.getBaseWearinessValue();
         if (nation == null) {
-            PLUGIN.getLogger().warning("Cannot change weariness by " + h + " because nation is null!");
+            PLUGIN.getLogger().warning("Cannot change weariness by " + amount + " because nation is null!");
             return;
         }
 
-        double initialValue = getWeariness(nation);
-        double finalValue = Math.max(initialValue + h, 0);
-
-        String oldName = String.format(FORMATTED_WEARINESS, Math.round(toPercentage(initialValue)));
-        String newName = String.format(FORMATTED_WEARINESS, Math.round(toPercentage(finalValue)));
-
-        api.removeNationUpkeepModifier(nation, oldName);
-        api.addNationUpkeepModifier(nation, newName, finalValue);
-    }
-
-    private static double toPercentage(double d) {
-        return d/BannerWarConfig.getBaseWearinessValue();
+        if (amount > 0 && upkeep.incrementNationModifier(nation, WEARINESS, amount) > 0)
+            battleDatabase.getOrRecordWearinessStart(nation, BannerWarConfig.getCurrentTownyDay());
+        else if (amount < 0)
+            upkeep.decrementNationModifier(nation, WEARINESS, -amount);
     }
 }

@@ -18,12 +18,22 @@ package io.github.townyadvanced.flagwar.util;
 
 import io.github.townyadvanced.flagwar.config.FlagWarConfig;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 
 public final class FormatUtil {
 
     private FormatUtil() {
         // Masking public constructor
+    }
+
+    public static BigDecimal roundMoney(BigDecimal amount) {
+        return amount.setScale(2, RoundingMode.HALF_EVEN);
+    }
+
+    public static String formatPlacementCost(double amount) {
+        return "$" + roundMoney(BigDecimal.valueOf(amount)).stripTrailingZeros().toPlainString();
     }
 
     /**

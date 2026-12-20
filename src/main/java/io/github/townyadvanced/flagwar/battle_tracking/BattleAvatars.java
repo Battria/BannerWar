@@ -1,6 +1,7 @@
 package io.github.townyadvanced.flagwar.battle_tracking;
 
 import com.google.gson.JsonParser;
+import org.bukkit.OfflinePlayer;
 import org.flintstqne.adminCore.skin.SkinAPI;
 import org.flintstqne.adminCore.skin.SkinData;
 
@@ -27,31 +28,39 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
-/** Renders TownyAI bot overrides as small PNG heads for the published battle summary. */
-final class BattleBotAvatars {
+/** Renders skin overrides and aliased players' profile skins for the published battle summary. */
+final class BattleAvatars {
     private static final String TEXTURE_BASE = "https://textures.minecraft.net/texture/";
     private static final Pattern TEXTURE_URL = Pattern.compile("https?://textures\\.minecraft\\.net/texture/([0-9a-f]{32,64})");
     private static final int MAX_SKIN_BYTES = 64 * 1024;
     private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
-    private BattleBotAvatars() {}
+    private BattleAvatars() {}
 
-    /** Call off the server thread. An empty image still records that the participant is a bot. */
-    static Map<String, Optional<String>> resolve(Map<String, UUID> participants, Set<String> bots, boolean adminCoreEnabled) {
+    /** Call off the server thread. An empty image still marks a participant for a local avatar. */
+    static Map<String, Optional<String>> resolve(Map<String, UUID> participants, Map<String, String> aliasSkins, Set<String> bots) {
         Map<String, Optional<String>> avatars = new HashMap<>();
         Map<String, Optional<String>> byTexture = new HashMap<>();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
 
         for (var participant : participants.entrySet()) {
-            if (participant.getKey() == null || !bots.contains(participant.getKey())) continue;
-            var avatar = adminCoreEnabled
-                ? SkinAPI.getSkin(participant.getValue()).map(SkinData::value)
-                    .flatMap(BattleBotAvatars::textureHash)
-                    .flatMap(hash -> byTexture.computeIfAbsent(hash, key -> downloadAvatar(key, deadline)))
-                : Optional.<String>empty();
-            avatars.put(participant.getKey(), avatar);
+            String name = participant.getKey();
+            if (name == null) continue;
+            var skin = SkinAPI.getSkin(participant.getValue());
+            String profileHash = bots.contains(name) ? null : aliasSkins.get(name);
+            if (skin.isEmpty() && profileHash == null) continue;
+            Optional<String> hash = skin.isPresent()
+                ? skin.map(SkinData::value).flatMap(BattleAvatars::textureHash)
+                : Optional.of(profileHash);
+            avatars.put(name, hash.flatMap(key -> byTexture.computeIfAbsent(key, texture -> downloadAvatar(texture, deadline))));
         }
         return avatars;
+    }
+
+    /** Reads the texture already present on the server profile. */
+    static Optional<String> profileSkinHash(OfflinePlayer player) {
+        var skin = player.getPlayerProfile().getTextures().getSkin();
+        return skin == null ? Optional.empty() : textureUrlHash(skin.toExternalForm());
     }
 
     static Optional<String> textureHash(String value) {
@@ -60,11 +69,15 @@ final class BattleBotAvatars {
             String json = new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
             var url = JsonParser.parseString(json).getAsJsonObject()
                 .getAsJsonObject("textures").getAsJsonObject("SKIN").get("url").getAsString();
-            var match = TEXTURE_URL.matcher(url);
-            return match.matches() ? Optional.of(match.group(1)) : Optional.empty();
+            return textureUrlHash(url);
         } catch (RuntimeException invalidTexture) {
             return Optional.empty();
         }
+    }
+
+    private static Optional<String> textureUrlHash(String url) {
+        var match = TEXTURE_URL.matcher(url);
+        return match.matches() ? Optional.of(match.group(1)) : Optional.empty();
     }
 
     private static Optional<String> downloadAvatar(String hash, long deadline) {

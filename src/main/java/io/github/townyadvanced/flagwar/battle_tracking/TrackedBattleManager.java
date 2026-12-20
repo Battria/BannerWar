@@ -15,6 +15,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.World;
+import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Vector;
@@ -25,6 +26,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -51,6 +53,7 @@ public final class TrackedBattleManager {
 
     private final FlagWar PLUGIN;
     private final BattleMapService MAPS;
+    private final IdentityNameResolver identityNames = new IdentityNameResolver(null);
 
     /** Returns the tracked battle whose battle region contains this location. This can be null. */
     public TrackedBattle getBattleAt(Location location) {
@@ -89,6 +92,20 @@ public final class TrackedBattleManager {
         MAPS.kill(battle.getTown().getName(), death, victim, killer);
     }
 
+    /** Publishes the saved result and then resends its replay maps when available. */
+    public CompletableFuture<Boolean> retryUpload(long battleId) {
+        return DATABASE.loadBattleResult(battleId)
+            .thenCompose(RESULT_UPLOADER::retryUpload)
+            .thenCompose(ignored -> MAPS.retryUpload(battleId));
+    }
+
+    public void rememberProfileSkinOnQuit(Player player) {
+        if (TRACKED_BATTLES.isEmpty()) return;
+        String hash = BattleAvatars.profileSkinHash(player).orElse(null);
+        UUID playerId = player.getUniqueId();
+        TRACKED_BATTLES.values().forEach(battle -> battle.rememberProfileSkin(playerId, hash));
+    }
+
     /** Stops recording a battle, flushes its final state, and packages its immutable result. */
     public void finalizeBattle(Battle battle, BattleStatus status) {
         TrackedBattle trackedBattle = removeTrackedBattle(battle.getContestedTown().getName());
@@ -98,22 +115,29 @@ public final class TrackedBattleManager {
         BattleSnapshot result = BattleSnapshot.parse(trackedBattle, status);
         Set<UUID> participantIds = new HashSet<>();
         Map<String, UUID> trackedIds = new HashMap<>();
+        Map<String, String> aliasSkins = new HashMap<>();
+        boolean adminCoreEnabled = Bukkit.getPluginManager().isPluginEnabled("AdminCore");
         for (var tracked : trackedBattle.getTrackedPlayers()) {
             var player = tracked.getOfflinePlayer();
             participantIds.add(player.getUniqueId());
-            trackedIds.put(player.getName(), player.getUniqueId());
+            String name = player.getName();
+            trackedIds.put(name, player.getUniqueId());
+            if (adminCoreEnabled && name != null && !name.equals(identityNames.publicName(name))) {
+                tracked.profileSkinHash().ifPresent(hash -> aliasSkins.put(name, hash));
+            }
         }
         BannerWarAPI.getAssociatedPlayers(battle)
             .forEach(player -> participantIds.add(player.getUniqueId()));
         var pendingDamageOccurrences = trackedBattle.drainPendingDamageOccurrences();
 
-        boolean adminCoreEnabled = Bukkit.getPluginManager().isPluginEnabled("AdminCore");
         registeredBots().thenAcceptAsync(botNames -> {
             try {
                 if (!DATABASE.insertDamageOccurrencesSync(pendingDamageOccurrences, result.townName())) return;
                 DATABASE.insertOrUpdatePlayersSync(result.playerResultMap().values(), result.townName());
-                var botAvatars = BattleBotAvatars.resolve(trackedIds, botNames, adminCoreEnabled);
-                var battlePackage = DATABASE.finalizeBattleSync(result, botAvatars);
+                Map<String, Optional<String>> avatars = adminCoreEnabled
+                    ? BattleAvatars.resolve(trackedIds, aliasSkins, botNames)
+                    : Map.of();
+                var battlePackage = DATABASE.finalizeBattleSync(result, avatars, botNames);
                 if (battlePackage != null) {
                     String statsPageUrl = RESULT_UPLOADER.getStatsPageUrl(battlePackage.battleId());
                     var published = RESULT_UPLOADER.upload(battlePackage);
@@ -181,7 +205,7 @@ public final class TrackedBattleManager {
     public TrackedBattleManager(FlagWar plugin, TrackerDatabase database, BattleManager battleManager) {
         this.PLUGIN = plugin;
         this.DATABASE = database;
-        this.MAPS = new BattleMapService(plugin, RESULT_UPLOADER, new IdentityNameResolver(null)::publicName);
+        this.MAPS = new BattleMapService(plugin, RESULT_UPLOADER, identityNames::publicName);
         battleManager.whenBattlesResumed()
             .thenRun(() -> Bukkit.getScheduler().runTask(PLUGIN, this::start))
             .exceptionally(ex -> {

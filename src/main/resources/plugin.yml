@@ -29,9 +29,13 @@ softdepend:
 
 depend:
     - Towny
+    - TownyCivics
 # townyAI depends on FlagWar and is looked up at runtime when needed.
 
 commands:
+    bannerwar:
+        description: Runs BannerWar administrative commands.
+        usage: /<command> retryupload <battleId>
     StageAdvance:
         description: Advances the stage of a battle. E.g. Pre-Flag --> Flag
         usage: §cUsage - /<command> <TownName> OR /<command> <TownName> <isDefenderWinner>
@@ -45,3 +49,8 @@ commands:
         aliases:
             - bwreload
             - bwr
+
+permissions:
+    bannerwar.admin.retryupload:
+        description: Retries website uploads for completed battles.
+        default: op

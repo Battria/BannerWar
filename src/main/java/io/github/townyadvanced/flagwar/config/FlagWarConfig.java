@@ -548,6 +548,13 @@ public final class FlagWarConfig {
         return (PLUGIN.getConfig().getDouble("economy.home_block_captured"));
     }
 
+    /** @return the value of 'economy.war_banner_cost', defaulting to 100 for missing or invalid values. */
+    public static double getCostToPlaceWarBanner() {
+        final double defaultCost = 100.0;
+        double cost = PLUGIN.getConfig().getDouble("economy.war_banner_cost", defaultCost);
+        return Double.isFinite(cost) && cost >= 0 ? cost : defaultCost;
+    }
+
     /** @return the value of 'economy.war_flag_cost'. */
     public static double getCostToPlaceWarFlag() {
 

@@ -170,10 +170,10 @@ public class TrackerDatabase {
      * Active tracker rows are removed only after the archive and result row are complete.
      * @return the completed package, or {@code null} if packaging failed
      */
-    public BattleResultPackage finalizeBattleSync(BattleSnapshot result, Map<String, Optional<String>> botAvatars) {
+    public BattleResultPackage finalizeBattleSync(BattleSnapshot result, Map<String, Optional<String>> avatars, Set<String> botNames) {
         long battleId;
         try {
-            String summaryJson = serializeResultSummary(result, botAvatars);
+            String summaryJson = serializeResultSummary(result, avatars, botNames);
             battleId = createPackagingResult(result, summaryJson);
             Path archivePath = writeDamageArchive(battleId, result.townName());
             markResultComplete(battleId, archivePath);
@@ -185,6 +185,33 @@ public class TrackerDatabase {
             LOGGER.warning("Failed to package battle " + result.townName() + ": " + e.getMessage());
             return null;
         }
+    }
+
+    /** Loads the original website payload for a completed battle without changing its tracker data. */
+    public CompletableFuture<BattleResultPackage> loadBattleResult(long battleId) {
+        return CompletableFuture.supplyAsync(() -> {
+            String query = "SELECT SummaryJson, DamageArchivePath FROM " + BATTLE_RESULT_TABLE +
+                " WHERE BattleID = ? AND PackageStatus = 'COMPLETE'";
+            String summary;
+            String archiveLocation;
+            try (PreparedStatement ps = MANAGER.getConnection().prepareStatement(query)) {
+                ps.setLong(1, battleId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) throw new IllegalStateException("No completed local package for battle " + battleId + ".");
+                    summary = rs.getString(1);
+                    archiveLocation = rs.getString(2);
+                }
+            } catch (SQLException e) {
+                throw new IllegalStateException("Could not read the local package for battle " + battleId + ".", e);
+            }
+            if (summary == null || summary.isBlank()) {
+                throw new IllegalStateException("The saved summary for battle " + battleId + " is missing.");
+            }
+            if (archiveLocation == null || archiveLocation.isBlank() || !Files.isRegularFile(Path.of(archiveLocation))) {
+                throw new IllegalStateException("The saved damage archive for battle " + battleId + " is missing.");
+            }
+            return new BattleResultPackage(battleId, summary, Path.of(archiveLocation));
+        });
     }
 
     /** Rebuilds and completes any result packages interrupted by a server shutdown. */
@@ -351,7 +378,7 @@ public class TrackerDatabase {
     }
 
     /** Serializes only web-facing result data, avoiding implementation-only snapshot fields. */
-    private String serializeResultSummary(BattleSnapshot result, Map<String, Optional<String>> botAvatars) {
+    private String serializeResultSummary(BattleSnapshot result, Map<String, Optional<String>> avatars, Set<String> botNames) {
         Map<String, Object> summary = new LinkedHashMap<>();
         summary.put("formatVersion", 1);
         summary.put("town", result.townName());
@@ -367,9 +394,13 @@ public class TrackerDatabase {
             var publicPlayer = withPublicNames(player);
             publicPlayers.add(publicPlayer);
             var playerJson = SerializationUtil.toJsonObject(publicPlayer);
-            var avatar = botAvatars.get(player.playerName());
+            String backendName = player.playerName();
+            if (backendName != null && botNames.contains(backendName)) playerJson.addProperty("isBot", true);
+            var avatar = backendName == null ? null : avatars.get(backendName);
+            if (avatar != null || !Objects.equals(backendName, publicPlayer.playerName())) {
+                playerJson.addProperty("useLocalAvatar", true);
+            }
             if (avatar != null) {
-                playerJson.addProperty("isBot", true);
                 avatar.ifPresent(png -> playerJson.addProperty("avatarPng", png));
             }
             playersJson.add(playerJson);

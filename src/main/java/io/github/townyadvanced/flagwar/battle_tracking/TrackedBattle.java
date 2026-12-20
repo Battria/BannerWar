@@ -110,7 +110,7 @@ public class TrackedBattle {
         var killOccurrence = KillOccurrence.from(killer, killed, weapon, cause);
         getTrackedPlayer(killed).incrementDeaths(killOccurrence);
 
-        if (killer instanceof OfflinePlayer killerPlayer) {
+        if (killer instanceof OfflinePlayer killerPlayer && !killerPlayer.getUniqueId().equals(killed.getUniqueId())) {
             getTrackedPlayer(killerPlayer).incrementKills(killOccurrence);
         }
     }
@@ -186,6 +186,11 @@ public class TrackedBattle {
     /** Returns a {@link TrackedPlayer} from the specified name. */
     public @NotNull TrackedPlayer getTrackedPlayer(String name) {
         return getTrackedPlayer(Bukkit.getOfflinePlayer(name));
+    }
+
+    void rememberProfileSkin(UUID playerId, String hash) {
+        var tracked = TRACKED_PLAYERS.get(playerId);
+        if (tracked != null) tracked.rememberProfileSkin(hash);
     }
 
     /** Computes the {@link Affiliation} of the player with this UUID. */

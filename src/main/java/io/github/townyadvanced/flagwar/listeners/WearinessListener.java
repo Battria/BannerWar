@@ -10,44 +10,41 @@ import com.palmergames.bukkit.towny.object.Resident;
 import com.palmergames.bukkit.towny.object.Town;
 import com.palmergames.bukkit.towny.object.WorldCoord;
 import io.github.townyadvanced.flagwar.BannerWarAPI;
+import io.github.townyadvanced.flagwar.FlagWar;
 import io.github.townyadvanced.flagwar.battle_tracking.util.IdentityNameResolver;
-import io.github.townyadvanced.flagwar.managers.BattleManager;
-import io.github.townyadvanced.flagwar.util.CivicsUtil;
 import io.github.townyadvanced.flagwar.config.BannerWarConfig;
+import io.github.townyadvanced.flagwar.database.BattleDatabase;
 import io.github.townyadvanced.flagwar.events.BattleEndEvent;
 import io.github.townyadvanced.flagwar.events.CellAttackEvent;
 import io.github.townyadvanced.flagwar.events.CellDefendedEvent;
 import io.github.townyadvanced.flagwar.events.CellWonEvent;
 import io.github.townyadvanced.flagwar.objects.Battle;
+import io.github.townyadvanced.flagwar.util.BattleUtil;
 import io.github.townyadvanced.flagwar.util.Broadcasts;
+import io.github.townyadvanced.flagwar.util.CivicsUtil;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.plugin.java.JavaPlugin;
 import org.flintstqne.adminCore.identity.IdentityApi;
-
-import java.util.Collection;
 
 public class WearinessListener implements Listener {
 
     private final IdentityNameResolver identityNames = new IdentityNameResolver(IdentityApi.get().orElse(null));
 
-    /** Holds the {@link JavaPlugin} instance. */
-    private final JavaPlugin PLUGIN;
+    private final FlagWar plugin;
 
-    /** Holds the {@link BattleManager} instance. */
-    private final BattleManager BATTLE_MANAGER;
+    private final BattleDatabase battleDatabase;
 
-    public WearinessListener(JavaPlugin plugin, BattleManager battleManager) {
-        this.PLUGIN = plugin;
-        this.BATTLE_MANAGER = battleManager;
+    public WearinessListener(FlagWar plugin, BattleDatabase battleDatabase) {
+        this.plugin = plugin;
+        this.battleDatabase = battleDatabase;
     }
 
     @EventHandler
     public void onCellAttack(CellAttackEvent e) {
         Battle battle = BannerWarAPI.getBattleAt(TownyAPI.getInstance().getTownBlock(e.getFlagBlock().getLocation()));
         if (battle == null) {
-            PLUGIN.getLogger().warning("The flag placed by " + e.getData().getNameOfFlagOwner() + " is flagging during a null battle!");
+            plugin.getLogger().warning("The flag placed by " + e.getData().getNameOfFlagOwner() + " is flagging during a null battle!");
             return;
         }
 
@@ -67,7 +64,7 @@ public class WearinessListener implements Listener {
 
         Battle battle = BannerWarAPI.getBattleAt(TownyAPI.getInstance().getTownBlock(coord));
         if (battle == null) {
-            PLUGIN.getLogger().warning("The flag defended by " + player.getName() + " is during a null battle!");
+            plugin.getLogger().warning("The flag defended by " + player.getName() + " is during a null battle!");
             return;
         }
 
@@ -98,7 +95,7 @@ public class WearinessListener implements Listener {
         String flagOwner = e.getCellUnderAttack().getNameOfFlagOwner();
 
         if (battle == null) {
-            PLUGIN.getLogger().warning("The flag won by " + flagOwner + " is during a null battle!");
+            plugin.getLogger().warning("The flag won by " + flagOwner + " is during a null battle!");
             return;
         }
 
@@ -173,29 +170,36 @@ public class WearinessListener implements Listener {
 
     @EventHandler
     public void onNewTownyDay(NewDayEvent e) {
+        if (e.isAsynchronous()) plugin.getScheduler().runGlobal(task -> recoverWeariness());
+        else recoverWeariness();
+    }
 
+    private void recoverWeariness() {
         BannerWarConfig.incrementTownyDay();
-        double guaranteedDecrease = BannerWarConfig.getNewDayWearinessDecrease();
-        double expiredDecrease = BannerWarConfig.getNewDayExpiredDecrease();
+        long day = BannerWarConfig.getCurrentTownyDay();
+        var universe = TownyUniverse.getInstance();
 
-        // guaranteed weariness decrease.
-        Collection<Nation> allNations = TownyUniverse.getInstance().getNations();
-        for (Nation n : allNations) {
-            if (CivicsUtil.isFederation(n)) CivicsUtil.decreaseWeariness(n, guaranteedDecrease);
-
-            else for (var town : n.getTowns())
-                    CivicsUtil.decreaseWeariness(town, guaranteedDecrease);
+        for (Town town : universe.getTowns()) {
+            if (CivicsUtil.getWeariness(town) <= 0) continue;
+            Long lastOffense = battleDatabase.getLastOffensiveDay(town.getUUID());
+            long startDay = lastOffense != null ? lastOffense : battleDatabase.getOrRecordWearinessStart(town, day);
+            CivicsUtil.decreaseWeariness(town, dailyRecovery(startDay));
         }
 
-        // expiration decrease.
-        BATTLE_MANAGER.getAllExpiredBannerPlacers(BannerWarConfig.getDaysUntilBannerPlacerExpired()).thenAccept(bannerPlacers ->
-            bannerPlacers.forEach(placer -> {
-                if (placer.getNationOrNull() != null
-                    && !CivicsUtil.isFederation(placer.getNationOrNull()))
-                        CivicsUtil.decreaseWeariness(placer.getNationOrNull(), expiredDecrease);
+        for (Nation nation : universe.getNations()) {
+            if (CivicsUtil.getWeariness(nation) <= 0) continue;
+            Long lastOffense = null;
+            for (Town member : nation.getTowns()) {
+                Long attackDay = battleDatabase.getLastOffensiveDay(member.getUUID());
+                if (attackDay != null && (lastOffense == null || attackDay > lastOffense)) lastOffense = attackDay;
+            }
+            long startDay = lastOffense != null ? lastOffense : battleDatabase.getOrRecordWearinessStart(nation, day);
+            CivicsUtil.decreaseWeariness(nation, dailyRecovery(startDay));
+        }
+    }
 
-                else CivicsUtil.decreaseWeariness(placer, expiredDecrease);
-            })
-        );
+    private static double dailyRecovery(long startDay) {
+        return BattleUtil.daysSince(startDay) >= BannerWarConfig.getWearinessInactivityDays()
+            ? BannerWarConfig.getInactiveWearinessDecrease() : BannerWarConfig.getNewDayWearinessDecrease();
     }
 }
