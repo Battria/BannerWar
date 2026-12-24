@@ -378,6 +378,10 @@ public final class FlagWarConfig {
         return Duration.ofSeconds(TimeTools.getSeconds(lifeTime));
     }
 
+    public static Duration getSkyFlagPenalty() {
+        return Duration.ofSeconds(Math.max(0, PLUGIN.getConfig().getLong("flag.sky_flag_penalty_seconds", 30)));
+    }
+
     public static Duration getFlagLifeTime(Player p) {
 
         Duration out = getFlagLifeTime();

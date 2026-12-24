@@ -279,7 +279,7 @@ public class CellUnderAttack extends Cell {
      * Function to increment the {@link #flagPhaseID} and then run {@link #updateFlag()}.
      */
     public void changeFlag() {
-        if (flagPhaseID < FlagWarConfig.getTimerBlocks().length) {
+        if (flagPhaseID < FlagWarConfig.getTimerBlocks().length - 1) {
             flagPhaseID += 1;
             updateFlag();
         }
@@ -347,9 +347,8 @@ public class CellUnderAttack extends Cell {
     /**
      * Draw the initial phase of the flag and jump-start both the {@link #flagUpdateTask} and {@link #hologramUpdateTask}.
      * <p>
-     * Uses the {@link #flagPhaseDuration} as both the repeat delay and runtime period for the {@link #flagUpdateTask}.
-     * The delay and period are derived from the phase duration in milliseconds, divided by 50.
-     * This value is floored to the last tick, and is not rounded.
+     * Schedules the first flag update from {@link #flagPhaseDuration} and any sky flag penalty.
+     * The delay is truncated to whole ticks with a minimum of one tick. Later updates use the remaining time.
      * </p>
      * <p>
      * If {@link FlagWarConfig#isHologramEnabled()} returns true, draws a hologram, and if
@@ -358,9 +357,16 @@ public class CellUnderAttack extends Cell {
      * </p>
      */
     public void beginAttack() {
+        Duration initialPhaseDuration = flagPhaseDuration;
+        Duration skyFlagPenalty = FlagWarConfig.getSkyFlagPenalty();
+        boolean skyFlag = !skyFlagPenalty.isZero() && SkyFlagDetector.hasSubstantialGap(flagBaseBlock);
+        if (skyFlag) {
+            flagTimeLeft = flagTimeLeft.plus(skyFlagPenalty);
+            initialPhaseDuration = initialPhaseDuration.plus(skyFlagPenalty.dividedBy(FlagWarConfig.getTimerBlocks().length));
+        }
         drawFlag();
         final int milliTicks = 50;
-        final long ticksFromMs = this.flagPhaseDuration.toMillis() / milliTicks;
+        final long ticksFromMs = Math.max(1, initialPhaseDuration.toMillis() / milliTicks);
         flagUpdateTask = scheduler.runLater(this::updateCell, ticksFromMs);
 
         updateTimeTask =
@@ -374,6 +380,13 @@ public class CellUnderAttack extends Cell {
 
             if (FlagWarConfig.hasTimerLine()) {
                 hologramUpdateTask = scheduler.runRepeating(this::taskUpdateHologram, 5, 5);
+            }
+        }
+
+        if (skyFlag) {
+            Player owner = FlagWar.getInstance().getServer().getPlayerExact(nameOfFlagOwner);
+            if (owner != null) {
+                owner.sendMessage(Translate.fromPrefixed("warflag-sky-penalty", skyFlagPenalty.toSeconds()));
             }
         }
     }
@@ -574,7 +587,7 @@ public class CellUnderAttack extends Cell {
             int millisPerTick = 50;
             int remainingBlocks = FlagWarConfig.getTimerBlocks().length - flagPhaseID;
             Duration phaseDuration = flagTimeLeft.dividedBy(remainingBlocks);
-            long ticks = phaseDuration.toMillis() / millisPerTick;
+            long ticks = Math.max(1, phaseDuration.toMillis() / millisPerTick);
 
             flagUpdateTask = scheduler.runLater(this::updateCell, ticks);
         }

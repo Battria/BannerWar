@@ -92,6 +92,7 @@ player_limits:
 # If the defined block is air, or is affected by gravity, it will be overridden by our defaults.
 flag:
     waiting_time: "1m" # Time to capture a plot.
+    sky_flag_penalty_seconds: 30 # Extra capture time for a flag above a broad air gap. Set to 0 to disable.
     base_block: 'OAK_FENCE' # Block required to place a flag.
     light_block: 'TORCH' # TORCH and SOUL_TORCH good. REDSTONE_TORCH questionable.
 
